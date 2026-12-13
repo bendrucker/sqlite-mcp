@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -50,8 +51,13 @@ func TestSameUser(t *testing.T) {
 	}
 	defer c.Close()
 	peer := c.(*Conn).Peer
-	if peer.UID != os.Getuid() || peer.PID != os.Getpid() {
+	if peer.UID != os.Getuid() {
 		t.Errorf("peer %+v", peer)
+	}
+	// The pid is informational. macOS CI runners return none for
+	// LOCAL_PEERPID, and phase 2 identifies macOS peers by audit token.
+	if runtime.GOOS == "linux" && peer.PID != os.Getpid() {
+		t.Errorf("peer %+v, want pid %d", peer, os.Getpid())
 	}
 }
 
