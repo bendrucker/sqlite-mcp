@@ -15,9 +15,10 @@ here and in CI on macOS. Not built yet:
 
 - **macOS peer check.** On macOS the server refuses to start unless you pass
   `-allow-same-user`, because the code-signing check on callers is phase 2.
-- **Access without Full Disk Access.** Whether a narrower grant reaches app
-  containers is what the [spike](docs/spike.md) tests. The plan is never to
-  grant Full Disk Access.
+- **Access without Full Disk Access.** The server will ship as a signed app
+  bundle and read app containers through the per-app "data from other apps"
+  toggles in Privacy & Security, never Full Disk Access. See
+  [the plan](docs/plan.md).
 - **Packaging.** Signing, `make install` and the launchd agent are phase 2.
 
 ## Tools
