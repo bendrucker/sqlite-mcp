@@ -36,7 +36,7 @@ func main() {
 
 func run() error {
 	configPath := flag.String("config", "~/.config/sqlite-mcp/config.toml", "configuration file")
-	allowSameUser := flag.Bool("allow-same-user", false, "on macOS, accept any process running as this user (unsafe once the server holds privacy grants)")
+	allowSameUser := flag.Bool("allow-same-user", false, "on macOS, accept any process running as this user instead of checking peer_requirement (unsafe once the server holds privacy grants)")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "usage: sqlite-mcp [flags] [serve|check]\n\n  serve  listen on the configured socket (default)\n  check  snapshot every database, print their status and exit\n\n")
 		flag.PrintDefaults()
@@ -79,11 +79,9 @@ func check(cat *catalog.Catalog) error {
 func serve(cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
-	check := peercheck.SameUser
-	if runtime.GOOS == "darwin" && !allowSameUser {
-		// The code-signing peer check (phase 2) is not built yet. Until it is,
-		// refuse to serve on macOS unless the caller opts in knowingly.
-		return errors.New("macOS needs the code-signing peer check, which is not built yet; pass -allow-same-user to accept any process running as you")
+	check, err := peerCheck(cfg.PeerRequirement, allowSameUser)
+	if err != nil {
+		return err
 	}
 
 	qlog, err := openLog(cfg.QueryLog)
@@ -147,11 +145,27 @@ func serve(cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 		srv.Shutdown(shutdown)
 	}()
 
-	logger.Info("listening", "socket", cfg.Socket, "version", version())
+	logger.Info("listening", "socket", cfg.Socket, "peer_requirement", cfg.PeerRequirement, "version", version())
 	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
+}
+
+// peerCheck picks how connecting processes are checked. On macOS any process
+// running as this user could otherwise use the server's privacy grants, so it
+// needs a code requirement unless the caller opts out knowingly.
+func peerCheck(requirement string, allowSameUser bool) (peercheck.Check, error) {
+	switch {
+	case requirement != "" && allowSameUser:
+		return nil, errors.New("peer_requirement and -allow-same-user cannot be used together")
+	case requirement != "":
+		return peercheck.CodeRequirement(requirement)
+	case runtime.GOOS == "darwin" && !allowSameUser:
+		return nil, errors.New("on macOS, set peer_requirement to the code requirement of the client that connects (such as Tailgate's), or pass -allow-same-user to accept any process running as you")
+	default:
+		return peercheck.SameUser, nil
+	}
 }
 
 // withPeer passes the verified peer to tool handlers as a header, replacing

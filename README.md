@@ -13,8 +13,6 @@ OAuth and exposes it to Claude on the web and in Claude Code.
 The core (phase 1 of [docs/plan.md](docs/plan.md)) is built. Tests run on Linux
 here and in CI on macOS. Not built yet:
 
-- **macOS peer check.** On macOS the server refuses to start unless you pass
-  `-allow-same-user`, because the code-signing check on callers is phase 2.
 - **Access without Full Disk Access.** Whether a narrower grant reaches app
   containers is what the [spike](docs/spike.md) tests. The plan is never to
   grant Full Disk Access.
@@ -69,10 +67,13 @@ to use if anyone else can read it. Each connection's peer is checked on accept,
 before any request is read:
 
 - **Linux:** the peer's uid (`SO_PEERCRED`) must match the server's.
-- **macOS (phase 2):** the peer's audit token must satisfy a code-signing
-  requirement naming Tailgate. A uid check is not enough there: the server
-  will hold a privacy grant that other processes running as you do not, so
-  letting any of them connect would hand that grant to all of them.
+- **macOS:** the peer must run as the server's user, and the code behind its
+  audit token (`LOCAL_PEERTOKEN`) must satisfy `peer_requirement`, normally
+  Tailgate's designated requirement (`codesign -d -r- /path/to/tailgate`). A
+  uid check alone is not enough there: the server will hold a privacy grant
+  that other processes running as you do not, so letting any of them connect
+  would hand that grant to all of them. Without `peer_requirement` the server
+  refuses to start unless you pass `-allow-same-user`.
 
 Local Claude Code connects through Tailgate like Claude on the web, so the
 allowlist holds one identity.
