@@ -10,13 +10,11 @@ OAuth and exposes it to Claude on the web and in Claude Code.
 
 ## Status
 
-The core (phase 1 of [docs/plan.md](docs/plan.md)) is built. Tests run on Linux
-here and in CI on macOS. Not built yet:
-
-- **Access without Full Disk Access.** Whether a narrower grant reaches app
-  containers is what the [spike](docs/spike.md) tests. The plan is never to
-  grant Full Disk Access.
-- **Packaging.** Signing, `make install` and the launchd agent are phase 2.
+Phases 1 to 3 of [docs/plan.md](docs/plan.md) are built: the read-only core,
+the macOS peer check, and a signed app bundle that runs as a launchd agent.
+The [spike](docs/spike.md) confirmed on macOS 27.2 that the bundle reaches
+MyStuff2 and Things through the per-app Files & Folders grant, without Full
+Disk Access.
 
 ## Tools
 
@@ -33,12 +31,25 @@ that other people wrote.
 
 ## How reads stay read-only
 
-Each database is copied into a private in-memory database with SQLite's
-backup API. The source is opened with `mode=ro`, and the copy holds one read
-transaction, so it is consistent while the app writes. Queries never touch the
-source file. A snapshot refreshes on access when the source or its WAL has
-changed and the database's `refresh` interval has passed. If a refresh fails,
-the last good snapshot keeps serving and its status says why.
+SQLite never opens an app's own files. Even a `mode=ro` open can write: it
+rewrites the shared-memory index (`-shm`), and on a WAL database with no
+index it creates `-shm` and `-wal` beside the database. So each snapshot
+copies the database and its `-wal` or `-journal` into a private temporary
+directory, opens the copy (which replays the WAL or rolls back a hot journal
+there), backs it up into an in-memory database with SQLite's backup API, and
+deletes the copy.
+
+The copy is checked for consistency. With a WAL, the WAL header must be the
+same before and after: frames appended while copying are harmless, because
+recovery keeps only whole, checksummed transactions, but a checkpoint that
+restarts the WAL is not. Without a WAL, the files' size, modification time and
+first page must not change. A copy that fails the check is retried up to five
+times.
+
+Queries run against the in-memory database. A snapshot refreshes on access
+when the source or its WAL has changed and the database's `refresh` interval
+has passed. If a refresh fails, the last good snapshot keeps serving and its
+status says why.
 
 Each snapshot connection is then locked down, in order:
 
@@ -90,6 +101,40 @@ sqlite-mcp -config ~/.config/sqlite-mcp/config.toml serve
 ```
 
 Each tool call is logged as one JSON line to `query_log`, rotated at 10 MB.
+
+## Install on macOS
+
+macOS gates other apps' containers behind a per-app grant, "data from other
+apps" under System Settings > Privacy & Security > Files & Folders. A bare
+binary never gets that grant, so sqlite-mcp ships as an app bundle,
+`SQLite MCP.app` (`com.bendrucker.sqlite-mcp`, no Dock icon), run by launchd.
+
+The grant is tied to the bundle's signature, so every build must be signed
+with the same certificate. A build signed ad hoc under the same bundle ID
+turns the grant off for every build, and `make bundle` refuses to sign ad hoc.
+Create a self-signed code-signing certificate named `sqlite-mcp dev` in the
+login keychain once (Keychain Access > Certificate Assistant > Create a
+Certificate, type Code Signing), or set `SIGN_IDENTITY` to another one.
+
+```sh
+mkdir -p ~/.config/sqlite-mcp
+cp examples/config.toml ~/.config/sqlite-mcp/config.toml   # then edit
+cp -R examples/notes ~/.config/sqlite-mcp/notes
+make install     # build, sign, copy to ~/.local/libexec, start the agent
+```
+
+The first run is denied and macOS posts a "Data Access Blocked"
+notification, which adds sqlite-mcp to Files & Folders. Turn on its toggles
+there, then restart it:
+
+```sh
+launchctl kickstart -k gui/$(id -u)/com.bendrucker.sqlite-mcp
+```
+
+Logs go to `~/Library/Logs/sqlite-mcp.log`. Run from a terminal, the
+binary reads with the terminal's grant, not its own, so check access through
+the agent (the `list_databases` tool) rather than `sqlite-mcp check`. `make uninstall` stops the agent
+and removes the bundle; the Files & Folders entry stays until you remove it.
 
 ## Development
 
