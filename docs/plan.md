@@ -10,9 +10,9 @@ Phase 1 (the OS-agnostic core) is built in this repository. The architecture not
 - Transport: MCP streamable HTTP on a Unix socket in a 0700 directory. Callers are checked on accept: uid on Linux, code-signing requirement on the audit token on macOS.
 - Things: the existing TypeScript Things MCP keeps the writes; this server serves the Things database read-only (option A).
 - No Full Disk Access (Ben, Dec 12, following Fable's review). Access comes from the per-app "data from other apps" permission (`kTCCServiceSystemPolicyAppDataDetailed`): one toggle per source app under Privacy & Security → Files & Folders. The authorizer and the peer check still get full escape tests.
-- The server ships as an app bundle (`LSUIElement`) with a fixed bundle ID. TCC never grants a bare binary this permission, even with its toggles on. macOS shows no prompt. The first denied launch adds the bundle to Files & Folders, where Ben turns the toggles on once.
-- Every build is signed with the same self-signed certificate, so the grant survives rebuilds. Running an ad hoc or unsigned build under the bundle ID makes TCC switch the toggles off, and the next certificate-signed build stays denied until they're turned back on.
-- A `mode=ro` open updates the source's `-shm` file when the owning app is quit. That's accepted. A WAL database with no `-shm` file gets new `-shm` and `-wal` files on open, so a path glob must never match an app's backup copies (Things keeps them under `Backups/`).
+- The server is installed as an app bundle (`LSUIElement`) with a fixed bundle ID. TCC never grants a bare binary this permission, even with its toggles on. macOS doesn't prompt. The first denied launch adds the bundle to Files & Folders, where Ben turns the toggles on once.
+- `make install` signs with the same self-signed certificate on each build. TCC keeps the grant across rebuilds signed that way. Running an ad hoc or unsigned build under the bundle ID makes TCC switch the toggles off, and the next certificate-signed build stays denied until they're turned back on.
+- A `mode=ro` open updates the source's `-shm` file when MyStuff2 Pro or Things is quit. That's accepted. A WAL database with no `-shm` file gets new `-shm` and `-wal` files on open, so a path glob must never match an app's backup copies (Things keeps them under `Backups/`).
 - Repository: new `bendrucker/sqlite-mcp` (Ben, Dec 12).
 - Tailgate is Ben's tool and changes as needed, including a Unix-socket upstream.
 
