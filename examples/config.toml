@@ -1,0 +1,22 @@
+# Copy to ~/.config/sqlite-mcp/config.toml.
+
+socket = "~/.local/state/sqlite-mcp/sqlite-mcp.sock"
+query_log = "~/.local/state/sqlite-mcp/queries.jsonl"
+query_timeout = "5s"
+max_rows = 200
+max_bytes = 262144
+
+[[databases]]
+name = "mystuff"
+# The folder under db/ is a per-install UUID; the glob must match exactly one file.
+path = "~/Library/Containers/com.maddyhome.iphone.MyStuff2Pro/Data/Library/Application Support/db/*/mystuff.db"
+notes = "notes/mystuff.md"
+refresh = "30s"
+
+# Things keeps its database in a group container. Check the path on your Mac
+# before enabling this; the glob must match exactly one file.
+# [[databases]]
+# name = "things"
+# path = "~/Library/Group Containers/*.com.culturedcode.ThingsMac/ThingsData-*/Things Database.thingsdatabase/main.sqlite"
+# notes = "notes/things.md"
+# refresh = "30s"

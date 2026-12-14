@@ -1,0 +1,175 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/bendrucker/sqlite-mcp/internal/catalog"
+	"github.com/bendrucker/sqlite-mcp/internal/config"
+	"github.com/bendrucker/sqlite-mcp/internal/querylog"
+	"github.com/bendrucker/sqlite-mcp/internal/testdb"
+)
+
+func session(t *testing.T, maxRows, maxBytes int) (*mcp.ClientSession, string) {
+	t.Helper()
+	ctx := context.Background()
+	cat := catalog.New([]config.Database{{
+		Name:      "app",
+		Path:      testdb.Create(t),
+		NotesText: "# Bike parts inventory\n\nCounts live in item_value.",
+		Views:     map[string]string{"names": "SELECT name FROM item"},
+	}})
+	t.Cleanup(func() { cat.Close() })
+	cat.RefreshAll(ctx)
+
+	logPath := filepath.Join(t.TempDir(), "q.jsonl")
+	log, err := querylog.Open(logPath, querylog.DefaultMaxSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { log.Close() })
+
+	server := mcp.NewServer(&mcp.Implementation{Name: "sqlite-mcp", Version: "test"}, nil)
+	(&Tools{Catalog: cat, Log: log, Timeout: time.Second, MaxRows: maxRows, MaxBytes: maxBytes}).Register(server)
+
+	st, ct := mcp.NewInMemoryTransports()
+	if _, err := server.Connect(ctx, st, nil); err != nil {
+		t.Fatal(err)
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil)
+	cs, err := client.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cs.Close() })
+	return cs, logPath
+}
+
+func call[T any](t *testing.T, cs *mcp.ClientSession, name string, args map[string]any) (T, *mcp.CallToolResult) {
+	t.Helper()
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out T
+	if !res.IsError {
+		b, _ := json.Marshal(res.StructuredContent)
+		if err := json.Unmarshal(b, &out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return out, res
+}
+
+func TestListDatabases(t *testing.T) {
+	cs, _ := session(t, 200, 256<<10)
+	out, res := call[ListOutput](t, cs, "list_databases", nil)
+	if res.IsError || len(out.Databases) != 1 {
+		t.Fatalf("%+v", res)
+	}
+	db := out.Databases[0]
+	if db.Name != "app" || db.Notes != "Bike parts inventory" || db.TakenAt == nil || db.SizeBytes == 0 || len(db.Views) != 1 {
+		t.Errorf("%+v", db)
+	}
+}
+
+func TestDescribe(t *testing.T) {
+	cs, _ := session(t, 200, 256<<10)
+	out, res := call[DescribeOutput](t, cs, "describe", map[string]any{"db": "app"})
+	if res.IsError {
+		t.Fatal(res.Content)
+	}
+	if !strings.Contains(out.Notes, "item_value") {
+		t.Errorf("notes: %q", out.Notes)
+	}
+	found := map[string]Object{}
+	for _, o := range out.Objects {
+		found[o.Name] = o
+	}
+	if found["item"].Rows == nil || *found["item"].Rows != 2 || found["names"].Type != "view" || found["item_value_item"].Type != "index" {
+		t.Errorf("objects: %+v", out.Objects)
+	}
+
+	out, res = call[DescribeOutput](t, cs, "describe", map[string]any{"db": "app", "table": "item_value"})
+	if res.IsError {
+		t.Fatal(res.Content)
+	}
+	tbl := out.Table
+	if len(tbl.Columns) != 3 || len(tbl.Indexes) != 1 || tbl.Indexes[0].Columns[0] != "item_id" || len(tbl.ForeignKeys) != 2 || *tbl.Rows != 4 {
+		t.Errorf("table: %+v", tbl)
+	}
+
+	out, res = call[DescribeOutput](t, cs, "describe", map[string]any{"db": "app", "table": "names"})
+	if res.IsError || out.Table.Type != "view" || len(out.Table.Columns) != 1 {
+		t.Errorf("view: %+v %+v", res, out.Table)
+	}
+
+	_, res = call[DescribeOutput](t, cs, "describe", map[string]any{"db": "app", "table": "nope"})
+	if !res.IsError {
+		t.Error("missing table")
+	}
+}
+
+func TestQuery(t *testing.T) {
+	cs, logPath := session(t, 200, 256<<10)
+	out, res := call[QueryOutput](t, cs, "query", map[string]any{"db": "app", "sql": "SELECT id, name, photo, created FROM item ORDER BY id"})
+	if res.IsError {
+		t.Fatal(res.Content)
+	}
+	if out.RowCount != 2 || out.Truncated || len(out.Columns) != 4 {
+		t.Fatalf("%+v", out)
+	}
+	blob, _ := out.Rows[0][2].(map[string]any)
+	if blob["blob_bytes"] != float64(8) || blob["content_type"] != "image/png" || out.Rows[1][2] != nil {
+		t.Errorf("blob: %v", out.Rows)
+	}
+
+	_, res = call[QueryOutput](t, cs, "query", map[string]any{"db": "app", "sql": "DELETE FROM item"})
+	if !res.IsError {
+		t.Error("write succeeded")
+	}
+	_, res = call[QueryOutput](t, cs, "query", map[string]any{"db": "nope", "sql": "SELECT 1"})
+	if !res.IsError {
+		t.Error("unknown database")
+	}
+	_, res = call[QueryOutput](t, cs, "query", map[string]any{"db": "app", "sql": "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c"})
+	if !res.IsError || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "exceeded") {
+		t.Errorf("timeout: %+v", res.Content)
+	}
+
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(b), "\n"); n != 4 {
+		t.Errorf("log has %d lines", n)
+	}
+	if !strings.Contains(string(b), `"error":"not authorized"`) {
+		t.Errorf("log: %s", b)
+	}
+}
+
+func TestQueryCaps(t *testing.T) {
+	cs, _ := session(t, 5, 300)
+	gen := "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000) SELECT x, printf('%050d', x) FROM c"
+
+	out, _ := call[QueryOutput](t, cs, "query", map[string]any{"db": "app", "sql": gen, "max_rows": 3})
+	if out.RowCount != 3 || !out.Truncated || !strings.Contains(out.TruncatedReason, "3 rows") {
+		t.Errorf("max_rows: %+v", out)
+	}
+	out, _ = call[QueryOutput](t, cs, "query", map[string]any{"db": "app", "sql": gen, "max_rows": 500})
+	if out.RowCount > 5 || !out.Truncated {
+		t.Errorf("ceiling: %+v", out)
+	}
+	out, _ = call[QueryOutput](t, cs, "query", map[string]any{"db": "app", "sql": "SELECT printf('%0200d', 1) UNION ALL SELECT printf('%0200d', 2)"})
+	if out.RowCount != 1 || !strings.Contains(out.TruncatedReason, "KB") {
+		t.Errorf("bytes: %+v", out)
+	}
+}

@@ -1,3 +1,105 @@
 # sqlite-mcp
 
-A read-only MCP server for the SQLite databases that local apps keep.
+A read-only MCP server for the SQLite databases that local apps keep, such as
+MyStuff2 Pro and Things. It serves one generic SQL interface rather than
+app-specific tools: an agent lists the databases, reads their schema and notes,
+and runs SELECTs.
+
+It listens on a Unix socket and is meant to sit behind Tailgate, which adds
+OAuth and exposes it to Claude on the web and in Claude Code.
+
+## Status
+
+The core (phase 1 of [docs/plan.md](docs/plan.md)) is built. Tests run on Linux
+here and in CI on macOS. Not built yet:
+
+- **macOS peer check.** On macOS the server refuses to start unless you pass
+  `-allow-same-user`, because the code-signing check on callers is phase 2.
+- **Access without Full Disk Access.** Whether a narrower grant reaches app
+  containers is what the [spike](docs/spike.md) tests. The plan is never to
+  grant Full Disk Access.
+- **Packaging.** Signing, `make install` and the launchd agent are phase 2.
+
+## Tools
+
+- `list_databases`: each database's path, snapshot age, refresh errors, views
+  and a one-line summary of its notes.
+- `describe(db, table?)`: notes, tables, views and indexes with their SQL and
+  row counts; with `table`, its columns, indexes and foreign keys.
+- `query(db, sql, max_rows?)`: rows from a SELECT. Results stop at `max_rows`
+  or about `max_bytes`, whichever comes first, and say so. Blobs come back as
+  their size and detected type.
+
+Tool descriptions tell the agent that row data is untrusted: apps store text
+that other people wrote.
+
+## How reads stay read-only
+
+Each database is copied into a private in-memory database with SQLite's
+backup API. The source is opened with `mode=ro`, and the copy holds one read
+transaction, so it is consistent while the app writes. Queries never touch the
+source file. A snapshot refreshes on access when the source or its WAL has
+changed and the database's `refresh` interval has passed. If a refresh fails,
+the last good snapshot keeps serving and its status says why.
+
+Each snapshot connection is then locked down, in order:
+
+1. Configured views are created as `TEMP VIEW`s. A view that fails is dropped
+   and reported, and the rest of the database still works.
+2. `PRAGMA trusted_schema=OFF` and `PRAGMA query_only=ON`.
+3. Limits: no attached databases, 16 MB strings and blobs, 100 KB statements.
+4. A default-deny authorizer. It allows `SELECT`, column reads, recursive CTEs,
+   SQLite's core, date, math and JSON functions, and the schema pragmas
+   `table_info`, `table_xinfo`, `table_list`, `index_list`, `index_info`,
+   `index_xinfo` and `foreign_key_list`. Everything else is denied, including
+   `ATTACH`, `VACUUM INTO`, every write, transactions and settings.
+
+The authorizer is the boundary; the other layers narrow what a gap in it would
+allow. The authorizer has no hook for extension loading, so the build leaves
+SQLite's extension loader out (`-tags sqlite_omit_load_extension`), and
+`internal/sandbox` does not compile without that tag. Each query also runs
+under a timeout, which stops runaway recursive CTEs.
+
+`internal/sandbox/sandbox_test.go` lists the escapes that must fail.
+
+## Who can connect
+
+The socket lives in a directory the server creates with mode 0700 and refuses
+to use if anyone else can read it. Each connection's peer is checked on accept,
+before any request is read:
+
+- **Linux:** the peer's uid (`SO_PEERCRED`) must match the server's.
+- **macOS (phase 2):** the peer's audit token must satisfy a code-signing
+  requirement naming Tailgate. A uid check is not enough there: the server
+  will hold a privacy grant that other processes running as you do not, so
+  letting any of them connect would hand that grant to all of them.
+
+Local Claude Code connects through Tailgate like Claude on the web, so the
+allowlist holds one identity.
+
+## Configuration
+
+See [examples/config.toml](examples/config.toml). Each database has a `name`, a
+`path` (a glob that must match exactly one file), optional `notes` (markdown,
+relative to the config file), `views` (name to SELECT) and `refresh`.
+
+```sh
+sqlite-mcp -config ~/.config/sqlite-mcp/config.toml check   # snapshot everything, print status
+sqlite-mcp -config ~/.config/sqlite-mcp/config.toml serve
+```
+
+Each tool call is logged as one JSON line to `query_log`, rotated at 10 MB.
+
+## Development
+
+```sh
+make check   # vet, gofmt, go test -race
+make build   # bin/sqlite-mcp
+```
+
+The Makefile sets `GOFLAGS=-tags=sqlite_omit_load_extension`. Running `go`
+directly, or in an editor, needs the same tag:
+
+```sh
+export GOFLAGS=-tags=sqlite_omit_load_extension
+```
