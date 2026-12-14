@@ -107,7 +107,7 @@ Each tool call is logged as one JSON line to `query_log`, rotated at 10 MB.
 macOS gates other apps' containers behind a per-app grant, "data from other
 apps" under System Settings > Privacy & Security > Files & Folders. A bare
 binary never gets that grant, so sqlite-mcp ships as an app bundle,
-`SqliteMcp.app` (`com.bendrucker.sqlite-mcp`, no Dock icon), run by launchd.
+`SQLite MCP.app` (`com.bendrucker.sqlite-mcp`, no Dock icon), run by launchd.
 
 The grant is tied to the bundle's signature, so every build must be signed
 with the same certificate. A build signed ad hoc under the same bundle ID

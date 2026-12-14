@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds bin/SqliteMcp.app and signs it.
+# Builds bin/SQLite MCP.app and signs it.
 #
 # macOS grants access to app containers per app bundle, and keys the grant to
 # the bundle's signature. Every build must be signed with the same certificate:
@@ -16,7 +16,7 @@ if [ "$identity" = - ] && [ "${ALLOW_ADHOC:-}" != 1 ]; then
   exit 1
 fi
 
-app=bin/SqliteMcp.app
+app="bin/SQLite MCP.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 go build -o "$app/Contents/MacOS/sqlite-mcp" ./cmd/sqlite-mcp

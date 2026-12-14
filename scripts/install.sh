@@ -7,7 +7,7 @@ export GOFLAGS=-tags=sqlite_omit_load_extension
 
 label=com.bendrucker.sqlite-mcp
 config=${CONFIG:-$HOME/.config/sqlite-mcp/config.toml}
-dest=$HOME/.local/libexec/SqliteMcp.app
+dest="$HOME/.local/libexec/SQLite MCP.app"
 plist=$HOME/Library/LaunchAgents/$label.plist
 log=$HOME/Library/Logs/sqlite-mcp.log
 
@@ -21,7 +21,7 @@ sh scripts/bundle.sh
 launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
 mkdir -p "$(dirname "$dest")" "$(dirname "$plist")" "$(dirname "$log")"
 rm -rf "$dest"
-ditto bin/SqliteMcp.app "$dest"
+ditto "bin/SQLite MCP.app" "$dest"
 
 cat >"$plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
