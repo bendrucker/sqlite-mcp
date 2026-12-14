@@ -6,6 +6,10 @@ query_timeout = "5s"
 max_rows = 200
 max_bytes = 262144
 
+# macOS: the code requirement a connecting process must satisfy. Print a
+# client's designated requirement with: codesign -d -r- /path/to/tailgate
+# peer_requirement = 'identifier "com.example.tailgate" and certificate leaf = H"<sha1 of its signing cert>"'
+
 [[databases]]
 name = "mystuff"
 # The folder under db/ is a per-install UUID; the glob must match exactly one file.

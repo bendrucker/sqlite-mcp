@@ -25,6 +25,9 @@ type Config struct {
 	MaxRows int `toml:"max_rows"`
 	// MaxBytes caps the approximate encoded size of a query's rows.
 	MaxBytes int `toml:"max_bytes"`
+	// PeerRequirement is the code requirement a connecting process must
+	// satisfy, such as Tailgate's designated requirement. macOS only.
+	PeerRequirement string `toml:"peer_requirement"`
 
 	Databases []Database `toml:"databases"`
 }

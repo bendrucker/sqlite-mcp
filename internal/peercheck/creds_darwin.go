@@ -6,9 +6,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// credentials reads the peer's uid and pid. Phase 2 replaces the uid check on
-// macOS with a code-signing check on the peer's audit token (LOCAL_PEERTOKEN):
-// a pid can be reused, and a uid does not tell processes apart.
+// credentials reads the peer's uid and pid for SameUser, which macOS uses only
+// with -allow-same-user. CodeRequirement identifies peers by audit token
+// instead: a pid can be reused, and a uid does not tell processes apart.
 func credentials(c *net.UnixConn) (Peer, error) {
 	raw, err := c.SyscallConn()
 	if err != nil {
