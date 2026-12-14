@@ -26,3 +26,9 @@ jobs:
       - run: go vet ./...
       - run: test -z "$(gofmt -l .)"
       - run: go test -race ./...
+      - name: Build the app bundle
+        if: runner.os == 'macOS'
+        run: make bundle
+        env:
+          SIGN_IDENTITY: "-"
+          ALLOW_ADHOC: "1"

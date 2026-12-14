@@ -2,7 +2,7 @@
 # loader out. internal/sandbox refuses to compile without this tag.
 export GOFLAGS := -tags=sqlite_omit_load_extension
 
-.PHONY: build test vet check
+.PHONY: build test vet check bundle install uninstall
 
 build:
 	go build -o bin/sqlite-mcp ./cmd/sqlite-mcp
@@ -15,3 +15,13 @@ vet:
 	test -z "$$(gofmt -l .)"
 
 check: vet test
+
+# macOS: a signed app bundle, installed as a launchd agent. See the README.
+bundle:
+	sh scripts/bundle.sh
+
+install:
+	sh scripts/install.sh
+
+uninstall:
+	sh scripts/uninstall.sh
