@@ -22,7 +22,7 @@ On every snapshot, `sandbox.Apply` creates each one as `CREATE TEMP VIEW` before
 Two gaps matter for this design:
 
 - Views are created in name order. A view that selects from another view works only if its dependency sorts first.
-- A view can take the name of a base table. The temp schema wins name resolution, so it would silently shadow the table.
+- A view can take the name of a table or view in the database itself. The temp schema wins name resolution, so it would silently shadow the original, and unqualified queries would read the new view instead.
 
 ## Design
 
@@ -89,7 +89,7 @@ lookup_value = ["lookup_id", "text_value", "number_value"]
 
 The point of a pack is that callers can depend on its columns. Every pack view follows these rules, and the pack's notes document each view's columns.
 
-- **Names**: snake_case, plural nouns for views (`items`, `item_fields`). A view never takes the name of a base table in the same database; `Apply` rejects it.
+- **Names**: snake_case, plural nouns for views (`items`, `item_fields`). A view never takes the name of any table or view in the database's own schema; `Apply` rejects it.
 - **IDs**: text. Blob IDs become lowercase hex. An ID is stable across snapshots and refers to the same thing in the app.
 - **Times**: instants are ISO 8601 UTC text with a `Z` (`2025-09-04T16:32:16Z`, from `strftime('%Y-%m-%dT%H:%M:%SZ', ...)`) in `*_at` columns; dates are `YYYY-MM-DD` in `*_on` columns. Whatever the source epoch, it is converted in the view. SQLite's date functions read this format directly.
 - **Money**: in a wide view, two columns, `*_amount` (real) and `*_currency` (ISO 4217 text). In a long-form view like `item_fields`, a money row carries the amount in `number` and the code in `currency`, with `type = 'money'`.
@@ -190,9 +190,9 @@ low_stock = "SELECT * FROM bike_parts WHERE quantity <= minimum_quantity"
 
 ## Changes needed
 
-1. `config`: `app` field; reject user view names that match a view in the selected pack. Config loading doesn't open databases, so it can't check base tables.
+1. `config`: `app` field; reject user view names that match a view in the selected pack. Config loading doesn't open databases, so it can't check names in the database's own schema.
 2. `apps/` package: embedded packs, manifest parsing, `match` and `requires` checks.
-3. `sandbox.Apply`: reject any view (pack or user) whose name matches a base table in the snapshot, and report it in the view or pack status; create pack views in manifest order inside a savepoint, rolled back as a whole on any failure; then user views; support `-- materialize`; report pack status.
+3. `sandbox.Apply`: reject any view (pack or user) whose name matches a table or view in the snapshot's `main` schema (`sqlite_schema` where type is `table` or `view`), and report it in the view or pack status; create pack views in manifest order inside a savepoint, rolled back as a whole on any failure; then user views; support `-- materialize`; report pack status.
 4. `describe` and `list_databases`: show the pack, its status, which views came from it, and which are materialized.
 5. CI: apply every pack to its schema fixture.
 6. MyStuff pack, then Things pack.
