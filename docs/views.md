@@ -10,10 +10,10 @@ The server is general purpose. It will sit under workflows and applications that
 
 ## What exists today
 
-Each `[[database]]` entry can define views:
+Each `[[databases]]` entry can define views:
 
 ```toml
-[database.views]
+[databases.views]
 bike_parts = "SELECT ..."
 ```
 
@@ -31,18 +31,18 @@ Two layers of views, both built on the existing mechanism.
 | Layer | Lives in | Owned by | Covers |
 | --- | --- | --- | --- |
 | App pack | This repository, `apps/<app>/` | Whoever maintains the pack | The app's fixed data model |
-| User views | Config, `[database.views]` | The person running the server | Their own data: categories, attributes, lists |
+| User views | Config, `[databases.views]` | The person running the server | Their own data: categories, attributes, lists |
 
 A database selects a pack in config:
 
 ```toml
-[[database]]
+[[databases]]
 name = "mystuff"
 app = "mystuff"
 path = "~/Library/Containers/com.maddyhome.iphone.MyStuff2Pro/Data/Documents/mystuff.db"
 ```
 
-User views are applied after the pack and can select from pack views. A user view with the same name as a pack view replaces it, and `describe` says so.
+User views are applied after the pack and can select from pack views. A user view can't take a pack view's name: config loading fails with an error naming both. Replacing a pack view would mean dropping it, and any pack view built on it (or materialized from it) would then disagree with the documented contract, so the user picks another name instead.
 
 ### Pack layout
 
@@ -68,16 +68,20 @@ match = "SELECT 1 FROM db_info WHERE application = 'MyStuff' AND read_version BE
 
 # Tables and columns the views read. Checked before any view is created.
 [requires]
+db_info = ["application", "read_version"]
 item = ["item_id", "category_id", "location_id", "create_date", "last_updated"]
-item_value = ["item_id", "attribute_id", "value_type", "text_value", "number_value", "value_order"]
+item_value = ["item_id", "attribute_id", "value_type", "text_value", "number_value", "blob_value", "value_order"]
 attribute = ["attribute_id", "parent_id", "name", "data_type", "display_order"]
 category = ["category_id", "name", "item_title"]
 location = ["location_id", "parent_id", "name"]
+lookup = ["lookup_id", "name"]
+lookup_value = ["lookup_id", "text_value", "number_value"]
 ```
 
 - Views are SQL files, one view per file, named for the view. The numeric prefix sets creation order, which removes the name-order dependency problem for packs. User views keep name order, with pack views already in place.
 - The manifest's `match` query and `requires` table run against the snapshot. If either fails, no pack view is created and `describe` reports why, so callers see "pack mystuff did not match: column item.last_updated missing" rather than a scatter of broken views. User views are still applied.
-- `testdata/schema.sql` is the app's schema with no rows, taken from a real database (`sqlite3 db .schema`). CI loads it, applies the pack, and fails if any view doesn't create. A small set of synthetic rows per pack can check decoding; it must not contain anyone's data.
+- `requires` lists every table and column any pack view reads, including ones only some views use. CI checks this: it parses each view's table references against the fixture and fails if one is missing from `requires`.
+- `testdata/schema.sql` is the app's schema, taken from a real database (`sqlite3 db .schema`), plus the metadata rows `match` reads (for MyStuff, one `db_info` row) and nothing else. CI loads it, checks that `match` and `requires` pass, applies the pack, and fails if any view doesn't create. A separate `testdata/seed.sql` of synthetic rows can check decoding; neither file contains anyone's data.
 - Packs are embedded in the binary with `embed.FS`. Loading packs from a directory in config is possible later, but embedding keeps the shipped views reviewed and versioned with the code that runs them.
 
 ### Contract
@@ -119,7 +123,7 @@ What the live database shows, as of read_version 60:
 Views:
 
 - `locations`: `location_id`, `parent_id`, `name`, `path`. Recursive CTE over `location`. Materialized.
-- `items`: `item_id`, `category`, `title`, `location_id`, `location_path`, `created_at`, `updated_at`. Title comes from the attribute the category's `item_title` names, falling back to the first attribute by `display_order`. Materialized.
+- `items`: one row per item. `item_id`, `category`, `title`, `location_id`, `location_path`, `created_at`, `updated_at`. Title comes from the attribute the category's `item_title` names, falling back to the first attribute by `display_order`; if that attribute repeats on an item, the value with the lowest `value_order` is the title. Materialized.
 - `item_fields`: one row per value, in long form. `item_id`, `category`, `field`, `position`, `type` (`text`, `number`, `integer`, `money`, `barcode`, `choice`), `text`, `number`, `currency`. Choice values are resolved through `lookup_value`.
 
 This query, run against the live database, is the start of `items`:
@@ -142,21 +146,23 @@ title_attr(category_id, attribute_id) AS (
     (SELECT a.attribute_id FROM attribute a WHERE a.parent_id = c.category_id ORDER BY a.display_order LIMIT 1))
   FROM category c
 )
-SELECT lower(hex(i.item_id)) AS item_id, c.name AS category, v.text_value AS title,
-       loc.path AS location_path,
+SELECT lower(hex(i.item_id)) AS item_id, c.name AS category,
+       (SELECT v.text_value FROM item_value v
+        WHERE v.item_id = i.item_id AND v.attribute_id = t.attribute_id
+        ORDER BY v.value_order LIMIT 1) AS title,
+       lower(hex(i.location_id)) AS location_id, loc.path AS location_path,
        datetime(i.create_date, 'unixepoch') AS created_at,
        datetime(i.last_updated + 978307200, 'unixepoch') AS updated_at
 FROM item i
 JOIN category c USING (category_id)
 LEFT JOIN title_attr t ON t.category_id = i.category_id
-LEFT JOIN item_value v ON v.item_id = i.item_id AND v.attribute_id = t.attribute_id
 LEFT JOIN loc ON loc.location_id = i.location_id
 ```
 
 The pack stops at the long form. A wide view per category (`bike_parts` with `brand`, `quantity`, `price_amount` columns) depends on attributes the user defined, so it belongs in config:
 
 ```toml
-[database.views]
+[databases.views]
 bike_parts = """
 SELECT item_id, title,
   max(CASE field WHEN 'Brand' THEN text END) AS brand,
@@ -183,10 +189,10 @@ low_stock = "SELECT * FROM bike_parts WHERE quantity <= minimum_quantity"
 
 ## Changes needed
 
-1. `config`: `app` field; reject view names that shadow a base table.
+1. `config`: `app` field; reject user view names that shadow a base table or a pack view.
 2. `apps/` package: embedded packs, manifest parsing, `match` and `requires` checks.
 3. `sandbox.Apply`: take pack views in manifest order, then user views; support `-- materialize`; report pack status.
-4. `describe` and `list_databases`: show the pack, its status, which views came from it, which user views replace pack views, and materialized views.
+4. `describe` and `list_databases`: show the pack, its status, which views came from it, and which are materialized.
 5. CI: apply every pack to its schema fixture.
 6. MyStuff pack, then Things pack.
 
