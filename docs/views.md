@@ -79,7 +79,8 @@ lookup_value = ["lookup_id", "text_value", "number_value"]
 ```
 
 - Views are SQL files, one view per file, named for the view. The numeric prefix sets creation order, which removes the name-order dependency problem for packs. User views keep name order, with pack views already in place.
-- The manifest's `match` query and `requires` table run against the snapshot. If either fails, no pack view is created and `describe` reports why, so callers see "pack mystuff did not match: column item.last_updated missing" rather than a scatter of broken views. User views are still applied.
+- The manifest's `match` query and `requires` table run against the snapshot. If either fails, no pack view is created and `describe` reports why, so callers see "pack mystuff did not match: column item.last_updated missing" rather than a scatter of broken views.
+- Pack views are created all or nothing. `Apply` opens a savepoint, creates (and materializes) every pack view in order, and checks each one; if any statement fails, it rolls back to the savepoint, so none of the pack's views or tables exist, and reports the pack as failed with the view and error that stopped it. SQLite DDL is transactional, including on the temp schema, so this covers SQL errors, ordering mistakes and materialization failures that `requires` can't catch. User views are then applied one at a time as today, each failing on its own.
 - `requires` lists every table and column any pack view reads, including ones only some views use. CI checks this: it parses each view's table references against the fixture and fails if one is missing from `requires`.
 - `testdata/schema.sql` is the app's schema, taken from a real database (`sqlite3 db .schema`), plus the metadata rows `match` reads (for MyStuff, one `db_info` row) and nothing else. CI loads it, checks that `match` and `requires` pass, applies the pack, and fails if any view doesn't create. A separate `testdata/seed.sql` of synthetic rows can check decoding; neither file contains anyone's data.
 - Packs are embedded in the binary with `embed.FS`. Loading packs from a directory in config is possible later, but embedding keeps the shipped views reviewed and versioned with the code that runs them.
@@ -189,9 +190,9 @@ low_stock = "SELECT * FROM bike_parts WHERE quantity <= minimum_quantity"
 
 ## Changes needed
 
-1. `config`: `app` field; reject user view names that shadow a base table or a pack view.
+1. `config`: `app` field; reject user view names that match a view in the selected pack. Config loading doesn't open databases, so it can't check base tables.
 2. `apps/` package: embedded packs, manifest parsing, `match` and `requires` checks.
-3. `sandbox.Apply`: take pack views in manifest order, then user views; support `-- materialize`; report pack status.
+3. `sandbox.Apply`: reject any view (pack or user) whose name matches a base table in the snapshot, and report it in the view or pack status; create pack views in manifest order inside a savepoint, rolled back as a whole on any failure; then user views; support `-- materialize`; report pack status.
 4. `describe` and `list_databases`: show the pack, its status, which views came from it, and which are materialized.
 5. CI: apply every pack to its schema fixture.
 6. MyStuff pack, then Things pack.
