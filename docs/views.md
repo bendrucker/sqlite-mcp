@@ -91,8 +91,8 @@ The point of a pack is that callers can depend on its columns. Every pack view f
 
 - **Names**: snake_case, plural nouns for views (`items`, `item_fields`). A view never takes the name of a base table in the same database; `Apply` rejects it.
 - **IDs**: text. Blob IDs become lowercase hex. An ID is stable across snapshots and refers to the same thing in the app.
-- **Times**: ISO 8601 UTC text (`2025-09-04 16:32:16`), with a `_at` suffix for instants and `_on` for dates. Whatever the source epoch, it is converted in the view.
-- **Money**: two columns, `*_amount` (real) and `*_currency` (ISO 4217 text).
+- **Times**: instants are ISO 8601 UTC text with a `Z` (`2025-09-04T16:32:16Z`, from `strftime('%Y-%m-%dT%H:%M:%SZ', ...)`) in `*_at` columns; dates are `YYYY-MM-DD` in `*_on` columns. Whatever the source epoch, it is converted in the view. SQLite's date functions read this format directly.
+- **Money**: in a wide view, two columns, `*_amount` (real) and `*_currency` (ISO 4217 text). In a long-form view like `item_fields`, a money row carries the amount in `number` and the code in `currency`, with `type = 'money'`.
 - **Enums**: text labels (`open`, `completed`), never the app's integer codes. The integer can be kept as `*_code` when it helps joins back to base tables.
 - **Hierarchies**: a `*_path` text column joined with ` / `, plus the parent ID.
 - **Compatibility**: adding a column is compatible. Renaming, removing or changing a column's meaning needs a new view name; the old one stays until callers have moved.
@@ -152,8 +152,8 @@ SELECT lower(hex(i.item_id)) AS item_id, c.name AS category,
         WHERE v.item_id = i.item_id AND v.attribute_id = t.attribute_id
         ORDER BY v.value_order LIMIT 1) AS title,
        lower(hex(i.location_id)) AS location_id, loc.path AS location_path,
-       datetime(i.create_date, 'unixepoch') AS created_at,
-       datetime(i.last_updated + 978307200, 'unixepoch') AS updated_at
+       strftime('%Y-%m-%dT%H:%M:%SZ', i.create_date, 'unixepoch') AS created_at,
+       strftime('%Y-%m-%dT%H:%M:%SZ', i.last_updated + 978307200, 'unixepoch') AS updated_at
 FROM item i
 JOIN category c USING (category_id)
 LEFT JOIN title_attr t ON t.category_id = i.category_id
