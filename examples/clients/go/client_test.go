@@ -10,19 +10,26 @@ import (
 	"testing"
 )
 
+// socketDir returns a directory short enough for a socket path, which macOS
+// caps at 104 bytes; t.TempDir is longer there.
+func socketDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "smc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
 func TestConnectErrors(t *testing.T) {
 	t.Run("not running", func(t *testing.T) {
-		if _, err := Connect(t.Context(), filepath.Join(t.TempDir(), "missing.sock")); !errors.Is(err, ErrNotRunning) {
+		if _, err := Connect(t.Context(), filepath.Join(socketDir(t), "missing.sock")); !errors.Is(err, ErrNotRunning) {
 			t.Errorf("got %v", err)
 		}
 	})
 	t.Run("forbidden", func(t *testing.T) {
-		dir, err := os.MkdirTemp("", "smc")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { os.RemoveAll(dir) })
-		path := filepath.Join(dir, "s.sock")
+		path := filepath.Join(socketDir(t), "s.sock")
 		ln, err := net.Listen("unix", path)
 		if err != nil {
 			t.Fatal(err)
