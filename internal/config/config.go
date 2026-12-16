@@ -26,11 +26,34 @@ type Config struct {
 	// MaxBytes caps the approximate encoded size of a query's rows.
 	MaxBytes int `toml:"max_bytes"`
 	// PeerRequirement is the code requirement a connecting process must
-	// satisfy, such as Tailgate's designated requirement. macOS only.
+	// satisfy. Deprecated: it is read as a caller named "default" that can
+	// use every database. Use Callers.
 	PeerRequirement string `toml:"peer_requirement"`
 
+	// Callers are the clients allowed to connect, checked in order. The
+	// first whose requirement a peer satisfies names it.
+	Callers   []Caller   `toml:"callers"`
 	Databases []Database `toml:"databases"`
 }
+
+// Caller is a client allowed to connect and the databases it can use.
+type Caller struct {
+	// Name identifies the caller in logs.
+	Name string `toml:"name"`
+	// Requirement is the code requirement the peer must satisfy, in the
+	// language `codesign -d -r-` prints. Empty accepts any process running
+	// as this user. Code requirements are macOS only.
+	Requirement string `toml:"requirement"`
+	// Databases are the database names the caller can use, or "*" for all.
+	Databases []string `toml:"databases"`
+}
+
+// AllDatabases in Caller.Databases grants every database.
+const AllDatabases = "*"
+
+// DefaultCaller names the caller made from PeerRequirement, or the
+// same-user caller when no callers are configured.
+const DefaultCaller = "default"
 
 // Database configures one source database.
 type Database struct {
@@ -142,7 +165,56 @@ func (c *Config) normalize(base string) error {
 			d.NotesText = string(b)
 		}
 	}
+	errs = append(errs, c.normalizeCallers(seen)...)
 	return errors.Join(errs...)
+}
+
+func (c *Config) normalizeCallers(databases map[string]bool) []error {
+	if c.PeerRequirement != "" {
+		if len(c.Callers) > 0 {
+			return []error{errors.New("peer_requirement and [[callers]] cannot be used together; move the requirement into a caller")}
+		}
+		c.Callers = []Caller{{Name: DefaultCaller, Requirement: c.PeerRequirement, Databases: []string{AllDatabases}}}
+	}
+	if len(c.Callers) == 0 {
+		c.Callers = []Caller{{Name: DefaultCaller, Databases: []string{AllDatabases}}}
+	}
+	var errs []error
+	seen := map[string]bool{}
+	for i, cl := range c.Callers {
+		if !identifier.MatchString(cl.Name) {
+			errs = append(errs, fmt.Errorf("caller %d: name %q must match %s", i, cl.Name, identifier))
+		}
+		if seen[cl.Name] {
+			errs = append(errs, fmt.Errorf("caller %q: duplicate name", cl.Name))
+		}
+		seen[cl.Name] = true
+		if cl.Requirement == "" && i < len(c.Callers)-1 {
+			errs = append(errs, fmt.Errorf("caller %q: no requirement matches every process, so it must be the last caller", cl.Name))
+		}
+		if len(cl.Databases) == 0 {
+			errs = append(errs, fmt.Errorf("caller %q: databases is required; use [%q] for all", cl.Name, AllDatabases))
+		}
+		for _, db := range cl.Databases {
+			if db == AllDatabases {
+				if len(cl.Databases) > 1 {
+					errs = append(errs, fmt.Errorf("caller %q: %q must be the only database", cl.Name, AllDatabases))
+				}
+			} else if !databases[db] {
+				errs = append(errs, fmt.Errorf("caller %q: unknown database %q", cl.Name, db))
+			}
+		}
+	}
+	return errs
+}
+
+// Scopes maps each caller's name to the databases it can use.
+func (c *Config) Scopes() map[string][]string {
+	m := make(map[string][]string, len(c.Callers))
+	for _, cl := range c.Callers {
+		m[cl.Name] = cl.Databases
+	}
+	return m
 }
 
 // ExpandHome replaces a leading "~/" with the user's home directory.

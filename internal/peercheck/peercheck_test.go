@@ -138,3 +138,26 @@ func TestRejectReply(t *testing.T) {
 		t.Errorf("status %d", res.StatusCode)
 	}
 }
+
+func TestFirstMatch(t *testing.T) {
+	deny := func(reason string) Check {
+		return func(*net.UnixConn) (Peer, error) { return Peer{}, errors.New(reason) }
+	}
+	accept := func(*net.UnixConn) (Peer, error) { return Peer{UID: 7}, nil }
+
+	p, err := FirstMatch(Rule{"a", deny("no")}, Rule{"b", accept}, Rule{"c", accept})(nil)
+	if err != nil || p.Caller != "b" || p.UID != 7 {
+		t.Errorf("got %+v, %v; want caller b", p, err)
+	}
+	if !strings.HasPrefix(p.String(), "caller=b ") {
+		t.Errorf("String() = %q", p.String())
+	}
+
+	_, err = FirstMatch(Rule{"a", deny("wrong uid")}, Rule{"b", deny("wrong code")})(nil)
+	if err == nil || !strings.Contains(err.Error(), "a: wrong uid") || !strings.Contains(err.Error(), "b: wrong code") {
+		t.Errorf("got %v, want both reasons", err)
+	}
+	if _, err := FirstMatch()(nil); err == nil {
+		t.Error("no rules: want a rejection")
+	}
+}

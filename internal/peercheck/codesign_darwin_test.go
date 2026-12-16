@@ -33,6 +33,11 @@ func signedClient(t *testing.T, identifier string) string {
 
 // serve accepts checked connections and answers each line with the peer's identity.
 func serve(t *testing.T, check Check) (path string, rejected chan error) {
+	return serveReply(t, check, func(p Peer) string { return p.Identity })
+}
+
+// serveReply accepts checked connections and answers each line with reply.
+func serveReply(t *testing.T, check Check, reply func(Peer) string) (path string, rejected chan error) {
 	t.Helper()
 	path = socketPath(t)
 	rejected = make(chan error, 8)
@@ -50,7 +55,7 @@ func serve(t *testing.T, check Check) (path string, rejected chan error) {
 			go func() {
 				defer c.Close()
 				bufio.NewReader(c).ReadString('\n')
-				fmt.Fprintf(c, "OK %s\n", c.(*Conn).Peer.Identity)
+				fmt.Fprintf(c, "OK %s\n", reply(c.(*Conn).Peer))
 			}()
 		}
 	}()
@@ -102,6 +107,32 @@ func TestCodeRequirement(t *testing.T) {
 			t.Errorf("reject: %v", err)
 		}
 	})
+}
+
+func TestFirstMatchCallers(t *testing.T) {
+	// Two callers distinguished only by signing identifier, as Tailgate and a
+	// second compiled MCP server would be.
+	var rules []Rule
+	for _, name := range []string{"first", "second"} {
+		check, err := CodeRequirement(fmt.Sprintf("identifier %q", testIdentifier+"."+name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules = append(rules, Rule{Name: name, Check: check})
+	}
+	path, rejected := serveReply(t, FirstMatch(rules...), func(p Peer) string { return p.Caller })
+
+	for _, name := range []string{"first", "second"} {
+		if got, want := run(t, signedClient(t, testIdentifier+"."+name), path), "OK "+name; got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	if got := run(t, signedClient(t, "com.example.other"), path); !strings.HasPrefix(got, "ERR") {
+		t.Errorf("got %q, want a rejection", got)
+	}
+	if err := <-rejected; !strings.Contains(err.Error(), "first:") || !strings.Contains(err.Error(), "second:") {
+		t.Errorf("reject: %v", err)
+	}
 }
 
 func TestCodeRequirementAnchor(t *testing.T) {

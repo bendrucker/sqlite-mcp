@@ -4,24 +4,25 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/bendrucker/sqlite-mcp/internal/config"
 )
 
 func TestPeerCheck(t *testing.T) {
-	if _, err := peerCheck(`identifier "x"`, true); err == nil || !strings.Contains(err.Error(), "cannot be used together") {
-		t.Errorf("both set: %v", err)
-	}
-	if _, err := peerCheck("identifier (", false); err == nil {
-		t.Error("unparseable or unsupported requirement: want an error")
-	}
-	_, err := peerCheck("", false)
+	sameUser := []config.Caller{{Name: "default", Databases: []string{"*"}}}
+	_, err := peerCheck(sameUser, false)
 	if runtime.GOOS == "darwin" {
-		if err == nil || !strings.Contains(err.Error(), "peer_requirement") {
+		if err == nil || !strings.Contains(err.Error(), "-allow-same-user") {
 			t.Errorf("darwin without a requirement: %v", err)
 		}
 	} else if err != nil {
 		t.Errorf("same-user default: %v", err)
 	}
-	if _, err := peerCheck("", true); err != nil {
+	if _, err := peerCheck(sameUser, true); err != nil {
 		t.Errorf("-allow-same-user: %v", err)
+	}
+	bad := []config.Caller{{Name: "tailgate", Requirement: "identifier (", Databases: []string{"*"}}}
+	if _, err := peerCheck(bad, true); err == nil || !strings.Contains(err.Error(), `caller "tailgate"`) {
+		t.Errorf("unparseable or unsupported requirement: %v", err)
 	}
 }
