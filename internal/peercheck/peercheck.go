@@ -108,6 +108,26 @@ func Listen(path string, check Check, onReject func(error)) (*Listener, error) {
 	return &Listener{UnixListener: ln, check: check, onReject: onReject}, nil
 }
 
+// Adopt checks connections on a socket someone else opened, such as launchd.
+// The socket must be listening at path, in a directory PrepareDir accepts,
+// and closed to other users.
+func Adopt(path string, ln *net.UnixListener, check Check, onReject func(error)) (*Listener, error) {
+	if got := ln.Addr().String(); got != path {
+		return nil, fmt.Errorf("adopted socket listens at %q, not %q", got, path)
+	}
+	if err := PrepareDir(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("%s has mode %v; want a socket with 0600", path, fi.Mode())
+	}
+	return &Listener{UnixListener: ln, check: check, onReject: onReject}, nil
+}
+
 // Accept returns the next connection whose peer passes the check.
 func (l *Listener) Accept() (net.Conn, error) {
 	for {

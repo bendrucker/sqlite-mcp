@@ -161,3 +161,38 @@ func TestFirstMatch(t *testing.T) {
 		t.Error("no rules: want a rejection")
 	}
 }
+
+func TestAdopt(t *testing.T) {
+	path := socketPath(t)
+	if err := PrepareDir(filepath.Dir(path)); err != nil {
+		t.Fatal(err)
+	}
+	ul, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ul.Close()
+
+	if _, err := Adopt(path+".other", ul, SameUser, nil); err == nil || !strings.Contains(err.Error(), "listens at") {
+		t.Errorf("wrong path: %v", err)
+	}
+	os.Chmod(path, 0o666)
+	if _, err := Adopt(path, ul, SameUser, nil); err == nil || !strings.Contains(err.Error(), "want a socket with 0600") {
+		t.Errorf("open socket: %v", err)
+	}
+	os.Chmod(path, 0o600)
+	ln, err := Adopt(path, ul, SameUser, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		if c, err := net.Dial("unix", path); err == nil {
+			c.Close()
+		}
+	}()
+	c, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+}
