@@ -111,16 +111,24 @@ A view file can declare it:
 SELECT ...
 ```
 
-`Apply` then runs `CREATE TEMP TABLE name AS SELECT ...` instead of `CREATE TEMP VIEW`. `describe` lists it as a view with `materialized: true` so callers don't treat it as a base table. The cost is snapshot time and memory, so it's opt-in per view and measured before it's turned on. User views stay as views.
+`Apply` then runs `CREATE TEMP TABLE name AS SELECT ... LIMIT max_rows + 1` instead of `CREATE TEMP VIEW`. `describe` lists it as a view with `materialized: true` so callers don't treat it as a base table. User views stay as views.
+
+Materialization copies rows into memory, and the app's data can grow after the pack was measured, so it is bounded rather than trusted:
+
+- Each materialized view has a row cap, `max_rows` in its header (`-- materialize max_rows=50000`), with a default in the manifest. If the table ends up with more than `max_rows` rows, the pack fails and rolls back, and `describe` reports "locations exceeded 50000 rows". The previous snapshot keeps serving.
+- Total size is bounded by a process-wide hard heap limit (`sqlite3_hard_heap_limit64`, `heap_limit` in config). A materialization that hits it fails with `SQLITE_NOMEM`, which rolls the pack back the same way.
+- The refresh deadline below bounds time.
+
+Materialization stays opt-in per view, and each pack's CI fixture records the row counts it was measured at.
 
 ### Setup and the trust boundary
 
 Pack setup executes SQL: `match` runs a query and materialization reads every row it selects. Today `Apply` creates views before it sets the length limits, `trusted_schema=OFF` and the authorizer. That is harmless while setup only runs `CREATE VIEW` and a `LIMIT 0` check, which evaluate nothing, but not once it materializes. `Apply` changes to this order:
 
 1. Limits (no attached databases, bounded string, blob and SQL length) and `trusted_schema=OFF`. Temp views and tables still call core functions with it off.
-2. A setup authorizer: the query authorizer's allowlist (`SELECT`, `READ`, recursive CTEs, allowed functions), plus `SAVEPOINT`, `CREATE TEMP VIEW`, `CREATE TEMP TABLE`, `DROP TEMP VIEW`, `DROP TEMP TABLE`, and `INSERT`, `UPDATE`, `DELETE` and `READ` where the database is `temp`. That is what creating, materializing and rolling back temp objects takes. Nothing in `main` can be written, nothing can be attached, and no pragma can run but the one in step 4.
+2. A setup authorizer: the query authorizer's allowlist (`SELECT`, `READ`, recursive CTEs, allowed functions), plus `SAVEPOINT`, `CREATE TEMP VIEW`, `CREATE TEMP TABLE`, `DROP TEMP VIEW`, `DROP TEMP TABLE`, and `INSERT`, `UPDATE`, `DELETE` and `READ` where the database is `temp`. That is what creating, materializing and rolling back temp objects takes. It also allows exactly one pragma, `query_only` with the argument `ON` (the authorizer sees the pragma name and argument), for step 4; every other pragma and every other form of that one is denied. Nothing in `main` can be written and nothing can be attached.
 3. Pack `match`, `requires` and views inside the savepoint, then user views.
-4. `PRAGMA query_only=ON`, then the query authorizer replaces the setup one.
+4. `PRAGMA query_only=ON`, allowed by the setup authorizer's one pragma exception, then the query authorizer replaces the setup one.
 
 User views go through the setup authorizer too. One that calls a function outside the allowlist now fails at creation instead of on first query.
 
@@ -138,7 +146,7 @@ Pack SQL is code in this repository, reviewed and embedded in the binary. The se
 
 What the live database shows, as of read_version 60:
 
-- `item` holds one row per item, keyed by a 16-byte UUID blob. `create_date` and `update_date` are Unix seconds. `last_updated` is seconds since 2001-01-01 (Apple's reference date, offset 978307200), and equals `update_date`.
+- `item` holds one row per item, keyed by a 16-byte UUID blob. `create_date` and `update_date` are Unix seconds. `last_updated` is seconds since 2001-01-01 (Apple's reference date) and records the same instant as `update_date`: `last_updated + 978307200 = update_date` on every row checked (725149991 + 978307200 = 1703457191).
 - `item_value` holds one row per field value: `attribute_id`, a `value_type`, and the value in `text_value`, `number_value` or `blob_value`. A field can repeat (`value_order`).
 - `attribute.parent_id` is the item's `category_id`. Attributes are defined per category and mostly by the user: Bike Parts has Name, Brand, Quantity, Minimum Quantity, Price, Part Number and more; empty default categories use "title" rather than "name".
 - `attribute.data_type` decides how to read a value: text, decimal, integer, currency (amount in `number_value`, currency code in `text_value`), barcode, or a 16-byte ID pointing into `lookup` / `lookup_value`.

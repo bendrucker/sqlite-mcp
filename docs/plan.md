@@ -65,7 +65,7 @@ Tests, the important part:
 ## Phase 4: databases
 
 - `mystuff`: notes on the item / item_value / attribute layout; views come from the MyStuff app pack (`items`, `item_fields`, `locations`) designed in [views.md](views.md).
-- `things`: notes on the main tables; views only if the agent keeps rebuilding the same joins.
+- `things`: notes on the main tables; views come from the Things app pack (`todos`, `projects`, `areas`, `tags`, `todo_tags`, `checklist_items`) in [views.md](views.md), after its status and type codes are checked against the app.
 - Check after each app update that views still load (the startup report covers this).
 
 ## Decisions (settled Dec 12)
