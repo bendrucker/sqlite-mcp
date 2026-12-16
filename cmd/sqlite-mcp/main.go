@@ -130,6 +130,7 @@ func serve(cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
+	ln.RejectReply = []byte(forbidden)
 	defer os.Remove(cfg.Socket)
 
 	srv := &http.Server{
@@ -151,6 +152,13 @@ func serve(cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 	}
 	return nil
 }
+
+// forbidden answers a rejected peer, so its client can tell a refusal from a
+// crash. It doesn't say which identity the server saw; the log does.
+var forbidden = func() string {
+	body := "this peer is not allowed\n"
+	return fmt.Sprintf("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+}()
 
 // peerCheck picks how connecting processes are checked. On macOS any process
 // running as this user could otherwise use the server's privacy grants, so it

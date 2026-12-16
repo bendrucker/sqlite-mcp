@@ -17,6 +17,12 @@ import (
 	"github.com/bendrucker/sqlite-mcp/internal/snapshot"
 )
 
+// ErrUnknownDatabase is returned for a name the catalog doesn't hold.
+var ErrUnknownDatabase = errors.New("unknown database")
+
+// ErrNoSnapshot is returned when a database has never been snapshotted.
+var ErrNoSnapshot = errors.New("no snapshot")
+
 // Catalog is the set of configured databases, by name.
 type Catalog struct {
 	byName map[string]*Database
@@ -51,7 +57,7 @@ func (c *Catalog) Names() []string {
 func (c *Catalog) Get(name string) (*Database, error) {
 	d, ok := c.byName[name]
 	if !ok {
-		return nil, fmt.Errorf("unknown database %q; known: %v", name, c.Names())
+		return nil, fmt.Errorf("%w %q; known: %v", ErrUnknownDatabase, name, c.Names())
 	}
 	return d, nil
 }
@@ -122,7 +128,7 @@ func (d *Database) Use(ctx context.Context, fn func(conn *sql.Conn, st Status) e
 	defer d.mu.Unlock()
 	d.refreshLocked(ctx, false)
 	if d.snap == nil {
-		return fmt.Errorf("database %q has no snapshot: %w", d.Name, d.lastErr)
+		return fmt.Errorf("database %q has %w: %w", d.Name, ErrNoSnapshot, d.lastErr)
 	}
 	return fn(d.snap.Conn, d.statusLocked())
 }

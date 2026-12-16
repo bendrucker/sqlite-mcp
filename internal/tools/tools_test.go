@@ -173,3 +173,53 @@ func TestQueryCaps(t *testing.T) {
 		t.Errorf("bytes: %+v", out)
 	}
 }
+
+func errorCode(res *mcp.CallToolResult) Code {
+	m, _ := res.Meta[ErrorMetaKey].(map[string]any)
+	code, _ := m["code"].(string)
+	return Code(code)
+}
+
+func TestErrorCodes(t *testing.T) {
+	cs, _ := session(t, 200, 256<<10)
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+		want Code
+	}{
+		{"query", map[string]any{"db": "nope", "sql": "SELECT 1"}, CodeUnknownDatabase},
+		{"describe", map[string]any{"db": "nope"}, CodeUnknownDatabase},
+		{"describe", map[string]any{"db": "app", "table": "nope"}, CodeUnknownTable},
+		{"query", map[string]any{"db": "app", "sql": "DELETE FROM item"}, CodeDenied},
+		{"query", map[string]any{"db": "app", "sql": "ATTACH 'x' AS y"}, CodeDenied},
+		{"query", map[string]any{"db": "app", "sql": "SELEC 1"}, CodeSQL},
+		{"query", map[string]any{"db": "app", "sql": "SELECT * FROM missing"}, CodeSQL},
+		{"query", map[string]any{"db": "app", "sql": "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c"}, CodeTimeout},
+		{"query", map[string]any{"db": "app"}, CodeInvalidArgument},
+		{"query", map[string]any{"db": "app", "sql": 1}, CodeInvalidArgument},
+	} {
+		_, res := call[any](t, cs, tc.tool, tc.args)
+		if !res.IsError {
+			t.Errorf("%s %v: succeeded", tc.tool, tc.args)
+			continue
+		}
+		if got := errorCode(res); got != tc.want {
+			t.Errorf("%s %v: code %q, want %q (%v)", tc.tool, tc.args, got, tc.want, res.Content[0].(*mcp.TextContent).Text)
+		}
+	}
+
+	_, res := call[ListOutput](t, cs, "list_databases", nil)
+	if res.IsError || res.Meta[ErrorMetaKey] != nil {
+		t.Errorf("success carries an error code: %+v", res.Meta)
+	}
+}
+
+func TestErrorCodeUnavailable(t *testing.T) {
+	cat := catalog.New([]config.Database{{Name: "gone", Path: filepath.Join(t.TempDir(), "missing.db")}})
+	t.Cleanup(func() { cat.Close() })
+	tl := &Tools{Catalog: cat, Timeout: time.Second, MaxRows: 10, MaxBytes: 1 << 10}
+	_, err := tl.query(context.Background(), nil, QueryInput{DB: "gone", SQL: "SELECT 1"})
+	if got := Classify(err); got != CodeUnavailable {
+		t.Errorf("code %q for %v", got, err)
+	}
+}
