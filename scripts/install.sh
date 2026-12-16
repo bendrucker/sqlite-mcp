@@ -1,5 +1,6 @@
 #!/bin/sh
-# Installs the signed bundle to ~/.local/libexec and runs it as a launchd agent.
+# Installs the signed bundle to ~/.local/libexec and runs it as a
+# socket-activated launchd agent.
 set -eu
 
 # internal/sandbox does not compile without this tag; see the Makefile.
@@ -23,32 +24,15 @@ mkdir -p "$(dirname "$dest")" "$(dirname "$plist")" "$(dirname "$log")"
 rm -rf "$dest"
 ditto "bin/SQLite MCP.app" "$dest"
 
-cat >"$plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>$label</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>$dest/Contents/MacOS/sqlite-mcp</string>
-    <string>-config</string>
-    <string>$config</string>
-    <string>serve</string>
-  </array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>ThrottleInterval</key><integer>30</integer>
-  <key>StandardOutPath</key><string>$log</string>
-  <key>StandardErrorPath</key><string>$log</string>
-</dict>
-</plist>
-PLIST
+# The binary writes the plist, so its socket matches the config. launchd owns
+# the socket from here on and starts the server on the first connection.
+"$dest/Contents/MacOS/sqlite-mcp" -config "$config" launchd-plist >"$plist"
 plutil -lint "$plist" >/dev/null
 launchctl bootstrap "gui/$(id -u)" "$plist"
 
 cat <<MSG
-Installed $dest and started $label. Logs: $log
+Installed $dest as $label. launchd starts it on the first connection to its
+socket. Logs: $log
 
 The first run is denied access to app containers and posts a "Data Access
 Blocked" notification. Turn on the sqlite-mcp toggles under System Settings >

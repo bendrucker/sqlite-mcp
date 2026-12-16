@@ -8,11 +8,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"syscall"
@@ -22,6 +24,7 @@ import (
 
 	"github.com/bendrucker/sqlite-mcp/internal/catalog"
 	"github.com/bendrucker/sqlite-mcp/internal/config"
+	"github.com/bendrucker/sqlite-mcp/internal/launchd"
 	"github.com/bendrucker/sqlite-mcp/internal/peercheck"
 	"github.com/bendrucker/sqlite-mcp/internal/querylog"
 	"github.com/bendrucker/sqlite-mcp/internal/tools"
@@ -38,14 +41,25 @@ func run() error {
 	configPath := flag.String("config", "~/.config/sqlite-mcp/config.toml", "configuration file")
 	allowSameUser := flag.Bool("allow-same-user", false, "on macOS, allow a caller without a requirement, which accepts any process running as this user (unsafe once the server holds privacy grants)")
 	flag.Usage = func() {
-		fmt.Fprintf(flag.CommandLine.Output(), "usage: sqlite-mcp [flags] [serve|check]\n\n  serve  listen on the configured socket (default)\n  check  snapshot every database, print their status and exit\n\n")
+		fmt.Fprintf(flag.CommandLine.Output(), "usage: sqlite-mcp [flags] [serve|check|launchd-plist]\n\n"+
+			"  serve          listen on the socket launchd passes, or the configured socket (default)\n"+
+			"  check          snapshot every database, print their status and exit\n"+
+			"  launchd-plist  print the launchd agent for this binary and config, creating\n"+
+			"                 the socket's directory and removing a stale socket for launchd\n\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
 
-	cfg, err := config.Load(config.ExpandHome(*configPath))
+	cfgPath, err := filepath.Abs(config.ExpandHome(*configPath))
+	if err != nil {
+		return err
+	}
+	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
+	}
+	if flag.Arg(0) == "launchd-plist" {
+		return launchdPlist(os.Stdout, cfg, cfgPath, *allowSameUser)
 	}
 	cat := catalog.New(cfg.Databases)
 	defer cat.Close()
@@ -125,14 +139,13 @@ func serve(cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 		Logger:                logger,
 	})
 
-	ln, err := peercheck.Listen(cfg.Socket, check, func(err error) {
+	ln, activated, err := listen(cfg.Socket, check, func(err error) {
 		logger.Warn("rejected connection", "error", err)
 	})
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
 	ln.RejectReply = []byte(forbidden)
-	defer os.Remove(cfg.Socket)
 
 	srv := &http.Server{
 		Handler:           withPeer(handler),
@@ -151,11 +164,70 @@ func serve(cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 	for i, c := range cfg.Callers {
 		callers[i] = c.Name
 	}
-	logger.Info("listening", "socket", cfg.Socket, "callers", callers, "version", version())
+	logger.Info("listening", "socket", cfg.Socket, "launchd", activated, "callers", callers, "version", version())
 	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
+}
+
+// listen takes the socket launchd opened for the agent, or opens the
+// configured one when the server wasn't started that way. Closing the
+// listener removes a socket it opened and leaves launchd's in place.
+func listen(path string, check peercheck.Check, onReject func(error)) (ln *peercheck.Listener, activated bool, err error) {
+	ul, err := launchd.Listener()
+	switch {
+	case err == nil:
+		ln, err = peercheck.Adopt(path, ul, check, onReject)
+		if err != nil {
+			ul.Close()
+		}
+		return ln, true, err
+	case errors.Is(err, launchd.ErrNotActivated):
+		ln, err = peercheck.Listen(path, check, onReject)
+		return ln, false, err
+	default:
+		return nil, false, err
+	}
+}
+
+const label = "com.bendrucker.sqlite-mcp"
+
+// launchdPlist writes the agent that runs this binary with this config.
+// launchd creates the socket but not its directory, and won't bind over a
+// socket the server left from running on its own, so it prepares both.
+func launchdPlist(w io.Writer, cfg *config.Config, cfgPath string, allowSameUser bool) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if exe, err = filepath.EvalSymlinks(exe); err != nil {
+		return err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	if err := peercheck.PrepareDir(filepath.Dir(cfg.Socket)); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(cfg.Socket); err == nil && fi.Mode()&os.ModeSocket != 0 {
+		if err := os.Remove(cfg.Socket); err != nil {
+			return err
+		}
+	}
+	args := []string{"-config", cfgPath}
+	if allowSameUser {
+		args = append(args, "-allow-same-user")
+	}
+	_, err = w.Write(launchd.Agent{
+		Label:   label,
+		Program: exe,
+		Args:    append(args, "serve"),
+		Socket:  cfg.Socket,
+		Log:     filepath.Join(home, "Library", "Logs", "sqlite-mcp.log"),
+	}.Plist())
+	return err
 }
 
 // forbidden answers a rejected peer, so its client can tell a refusal from a

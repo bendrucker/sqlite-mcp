@@ -148,8 +148,14 @@ Certificate, type Code Signing), or set `SIGN_IDENTITY` to another one.
 mkdir -p ~/.config/sqlite-mcp
 cp examples/config.toml ~/.config/sqlite-mcp/config.toml   # then edit
 cp -R examples/notes ~/.config/sqlite-mcp/notes
-make install     # build, sign, copy to ~/.local/libexec, start the agent
+make install     # build, sign, copy to ~/.local/libexec, load the agent
 ```
+
+The agent is socket-activated: launchd creates the socket at login and starts
+the server on the first connection, so a client that connects while it starts
+or restarts waits instead of failing. `sqlite-mcp launchd-plist` writes the
+agent from the config, so the two can't disagree about the socket's path.
+Started any other way, the server opens the socket itself.
 
 The first run is denied and macOS posts a "Data Access Blocked"
 notification, which adds sqlite-mcp to Files & Folders. Turn on its toggles
