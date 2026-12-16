@@ -146,7 +146,7 @@ Pack SQL is code in this repository, reviewed and embedded in the binary. The se
 
 What the live database shows, as of read_version 60:
 
-- `item` holds one row per item, keyed by a 16-byte UUID blob. `create_date` and `update_date` are Unix seconds. `last_updated` is seconds since 2001-01-01 (Apple's reference date) and records the same instant as `update_date`: `last_updated + 978307200 = update_date` on every row checked (725149991 + 978307200 = 1703457191).
+- `item` holds one row per item, keyed by a 16-byte UUID blob. `create_date` and `update_date` are Unix seconds. `last_updated` is seconds since 2001-01-01 (Apple's reference date) and records the same instant as `update_date`: `last_updated + 978307200 = update_date` on all 122 rows (for example 725149991 + 978307200 = 1703457191).
 - `item_value` holds one row per field value: `attribute_id`, a `value_type`, and the value in `text_value`, `number_value` or `blob_value`. A field can repeat (`value_order`).
 - `attribute.parent_id` is the item's `category_id`. Attributes are defined per category and mostly by the user: Bike Parts has Name, Brand, Quantity, Minimum Quantity, Price, Part Number and more; empty default categories use "title" rather than "name".
 - `attribute.data_type` decides how to read a value: text, decimal, integer, currency (amount in `number_value`, currency code in `text_value`), barcode, or a 16-byte ID pointing into `lookup` / `lookup_value`.
@@ -223,7 +223,7 @@ low_stock = "SELECT * FROM bike_parts WHERE quantity <= minimum_quantity"
 
 ## Changes needed
 
-1. `config`: `app` and `refresh_timeout` fields; reject user view names that match a view in the selected pack. Config loading doesn't open databases, so it can't check names in the database's own schema.
+1. `config`: `app`, `refresh_timeout` and `heap_limit` fields; reject user view names that match a view in the selected pack. Config loading doesn't open databases, so it can't check names in the database's own schema.
 2. `apps/` package: embedded packs, manifest parsing, `match` and `requires` checks, `-- materialize` and `-- deprecated` headers.
 3. `sandbox.Apply`, in the order under "Setup and the trust boundary": limits and `trusted_schema=OFF` first, then the setup authorizer; reject any view (pack or user) whose name matches a table or view in the snapshot's `main` schema case-insensitively (`sqlite_schema` where type is `table` or `view` and `name = ? COLLATE NOCASE`), and report it in the view or pack status; create pack views in manifest order inside a savepoint, rolled back as a whole on any failure; then user views in passes until a pass creates nothing new; then `query_only=ON` and the query authorizer; report pack status.
 4. `catalog`: refresh on its own deadline, detached from the caller's context; start the query timeout after the refresh; keep serving the previous snapshot when a refresh fails or times out.
