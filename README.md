@@ -94,18 +94,28 @@ before any request is read:
 
 - **Linux:** the peer's uid (`SO_PEERCRED`) must match the server's.
 - **macOS:** the peer must run as the server's user, and the code behind its
-  audit token (`LOCAL_PEERTOKEN`) must satisfy `peer_requirement`, normally
-  Tailgate's designated requirement (`codesign -d -r- /path/to/tailgate`). A
-  uid check alone is not enough there: the server will hold a privacy grant
+  audit token (`LOCAL_PEERTOKEN`) must satisfy a caller's `requirement`,
+  normally a client's designated requirement (`codesign -d -r- /path/to/tailgate`).
+  A uid check alone is not enough there: the server will hold a privacy grant
   that other processes running as you do not, so letting any of them connect
-  would hand that grant to all of them. Without `peer_requirement` the server
+  would hand that grant to all of them. A caller without a `requirement`
   refuses to start unless you pass `-allow-same-user`.
+
+Each `[[callers]]` entry names a client, its `requirement` and the
+`databases` it can use (`["*"]` for all). A peer is matched to the first
+caller it satisfies, so a caller without a requirement must come last. A
+database outside the caller's list is answered as `unknown_database` and left
+out of `list_databases`. The query log records the caller. With no callers, the
+server reads `peer_requirement` (deprecated) as a caller named `default` with
+every database, or makes that caller with no requirement.
 
 A rejected peer gets `HTTP/1.1 403` once it starts sending, then the
 connection closes. Its request is discarded unparsed.
 
-Local Claude Code connects through Tailgate like Claude on the web, so the
-allowlist holds one identity.
+Local Claude Code connects through Tailgate like Claude on the web, so
+Tailgate is the first caller. Another MCP server becomes a caller once it ships
+as a signed executable, since an interpreter's identity covers every script it
+runs.
 
 ## Configuration
 

@@ -23,10 +23,15 @@ type Peer struct {
 	PID int `json:"pid,omitempty"`
 	// Identity names what was verified, such as a code-signing identity.
 	Identity string `json:"identity,omitempty"`
+	// Caller is the name of the rule the peer matched.
+	Caller string `json:"caller,omitempty"`
 }
 
 func (p Peer) String() string {
 	s := fmt.Sprintf("uid=%d", p.UID)
+	if p.Caller != "" {
+		s = "caller=" + p.Caller + " " + s
+	}
 	if p.PID != 0 {
 		s += fmt.Sprintf(" pid=%d", p.PID)
 	}
@@ -38,6 +43,33 @@ func (p Peer) String() string {
 
 // Check verifies a connection's peer, returning an error to reject it.
 type Check func(*net.UnixConn) (Peer, error)
+
+// Rule names the peers that pass a check.
+type Rule struct {
+	Name  string
+	Check Check
+}
+
+// FirstMatch returns a Check that tries rules in order and names the peer
+// after the first that accepts it. A peer no rule accepts is rejected with
+// every rule's reason.
+func FirstMatch(rules ...Rule) Check {
+	return func(c *net.UnixConn) (Peer, error) {
+		errs := make([]error, 0, len(rules))
+		for _, r := range rules {
+			p, err := r.Check(c)
+			if err == nil {
+				p.Caller = r.Name
+				return p, nil
+			}
+			errs = append(errs, fmt.Errorf("%s: %w", r.Name, err))
+		}
+		if len(errs) == 0 {
+			return Peer{}, errors.New("no callers are configured")
+		}
+		return Peer{}, errors.Join(errs...)
+	}
+}
 
 // Listener wraps a Unix socket listener and returns only checked connections.
 type Listener struct {

@@ -36,7 +36,7 @@ func main() {
 
 func run() error {
 	configPath := flag.String("config", "~/.config/sqlite-mcp/config.toml", "configuration file")
-	allowSameUser := flag.Bool("allow-same-user", false, "on macOS, accept any process running as this user instead of checking peer_requirement (unsafe once the server holds privacy grants)")
+	allowSameUser := flag.Bool("allow-same-user", false, "on macOS, allow a caller without a requirement, which accepts any process running as this user (unsafe once the server holds privacy grants)")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "usage: sqlite-mcp [flags] [serve|check]\n\n  serve  listen on the configured socket (default)\n  check  snapshot every database, print their status and exit\n\n")
 		flag.PrintDefaults()
@@ -79,7 +79,7 @@ func check(cat *catalog.Catalog) error {
 func serve(cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
-	check, err := peerCheck(cfg.PeerRequirement, allowSameUser)
+	check, err := peerCheck(cfg.Callers, allowSameUser)
 	if err != nil {
 		return err
 	}
@@ -114,6 +114,7 @@ func serve(cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 		Timeout:  cfg.QueryTimeout.Duration,
 		MaxRows:  cfg.MaxRows,
 		MaxBytes: cfg.MaxBytes,
+		Scopes:   cfg.Scopes(),
 	}).Register(server)
 
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
@@ -146,7 +147,11 @@ func serve(cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 		srv.Shutdown(shutdown)
 	}()
 
-	logger.Info("listening", "socket", cfg.Socket, "peer_requirement", cfg.PeerRequirement, "version", version())
+	callers := make([]string, len(cfg.Callers))
+	for i, c := range cfg.Callers {
+		callers[i] = c.Name
+	}
+	logger.Info("listening", "socket", cfg.Socket, "callers", callers, "version", version())
 	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -160,20 +165,27 @@ var forbidden = func() string {
 	return fmt.Sprintf("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
 }()
 
-// peerCheck picks how connecting processes are checked. On macOS any process
-// running as this user could otherwise use the server's privacy grants, so it
-// needs a code requirement unless the caller opts out knowingly.
-func peerCheck(requirement string, allowSameUser bool) (peercheck.Check, error) {
-	switch {
-	case requirement != "" && allowSameUser:
-		return nil, errors.New("peer_requirement and -allow-same-user cannot be used together")
-	case requirement != "":
-		return peercheck.CodeRequirement(requirement)
-	case runtime.GOOS == "darwin" && !allowSameUser:
-		return nil, errors.New("on macOS, set peer_requirement to the code requirement of the client that connects (such as Tailgate's), or pass -allow-same-user to accept any process running as you")
-	default:
-		return peercheck.SameUser, nil
+// peerCheck matches each connecting process to the first caller whose
+// requirement it satisfies. On macOS any process running as this user could
+// otherwise use the server's privacy grants, so a caller without a
+// requirement needs -allow-same-user.
+func peerCheck(callers []config.Caller, allowSameUser bool) (peercheck.Check, error) {
+	rules := make([]peercheck.Rule, 0, len(callers))
+	for _, c := range callers {
+		if c.Requirement == "" {
+			if runtime.GOOS == "darwin" && !allowSameUser {
+				return nil, fmt.Errorf("caller %q has no requirement; on macOS set it to the code requirement of the client that connects (such as Tailgate's), or pass -allow-same-user to accept any process running as you", c.Name)
+			}
+			rules = append(rules, peercheck.Rule{Name: c.Name, Check: peercheck.SameUser})
+			continue
+		}
+		check, err := peercheck.CodeRequirement(c.Requirement)
+		if err != nil {
+			return nil, fmt.Errorf("caller %q: %w", c.Name, err)
+		}
+		rules = append(rules, peercheck.Rule{Name: c.Name, Check: check})
 	}
+	return peercheck.FirstMatch(rules...), nil
 }
 
 // withPeer passes the verified peer to tool handlers as a header, replacing
@@ -181,8 +193,10 @@ func peerCheck(requirement string, allowSameUser bool) (peercheck.Check, error) 
 func withPeer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del(tools.PeerHeader)
+		r.Header.Del(tools.CallerHeader)
 		if p, ok := peercheck.FromContext(r.Context()); ok {
 			r.Header.Set(tools.PeerHeader, p.String())
+			r.Header.Set(tools.CallerHeader, p.Caller)
 		}
 		next.ServeHTTP(w, r)
 	})

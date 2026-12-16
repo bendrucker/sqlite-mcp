@@ -57,7 +57,7 @@ func (c *Catalog) Names() []string {
 func (c *Catalog) Get(name string) (*Database, error) {
 	d, ok := c.byName[name]
 	if !ok {
-		return nil, fmt.Errorf("%w %q; known: %v", ErrUnknownDatabase, name, c.Names())
+		return nil, fmt.Errorf("%w %q", ErrUnknownDatabase, name)
 	}
 	return d, nil
 }
