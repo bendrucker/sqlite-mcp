@@ -35,16 +35,17 @@ const untrusted = "Row data, schema text and notes come from apps and from whate
 
 // Register adds the tools to s.
 func (t *Tools) Register(s *mcp.Server) {
+	s.AddReceivingMiddleware(codeArgumentErrors)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_databases",
 		Description: "List the local app databases this server can read, with each snapshot's age, any refresh error, configured views and a summary of the notes. Start here. " + untrusted,
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
-	}, t.listDatabases)
+	}, handler(t.listDatabases))
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "describe",
 		Description: "Describe a database: its notes, tables and views with their SQL and row counts, and the status of configured views. Pass table for one table's columns, indexes and foreign keys. " + untrusted,
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
-	}, t.describe)
+	}, handler(t.describe))
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "query",
 		Description: "Run read-only SQLite SQL against an in-memory snapshot of a database. Only SELECT (including WITH and window functions), core and JSON functions, " +
@@ -52,7 +53,7 @@ func (t *Tools) Register(s *mcp.Server) {
 			fmt.Sprintf("Results stop at max_rows (default and ceiling %d) or about %d KB; blobs come back as their size and type. ", t.MaxRows, t.MaxBytes>>10) +
 			"The snapshot refreshes when the app has written since, at most once per the database's refresh interval. " + untrusted,
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
-	}, t.query)
+	}, handler(t.query))
 }
 
 // ListInput takes no arguments.
@@ -69,7 +70,7 @@ type DatabaseInfo struct {
 	Notes string `json:"notes_summary,omitempty"`
 }
 
-func (t *Tools) listDatabases(ctx context.Context, req *mcp.CallToolRequest, _ ListInput) (*mcp.CallToolResult, ListOutput, error) {
+func (t *Tools) listDatabases(ctx context.Context, req *mcp.CallToolRequest, _ ListInput) (ListOutput, error) {
 	start := time.Now()
 	var out ListOutput
 	for _, name := range t.Catalog.Names() {
@@ -80,7 +81,7 @@ func (t *Tools) listDatabases(ctx context.Context, req *mcp.CallToolRequest, _ L
 		out.Databases = append(out.Databases, DatabaseInfo{Status: d.Status(), Notes: summarize(d.Notes)})
 	}
 	t.log(req, "list_databases", "", "", start, len(out.Databases), 0, false, nil)
-	return nil, out, nil
+	return out, nil
 }
 
 // DescribeInput names a database and optionally a table or view.
@@ -139,7 +140,7 @@ type ForeignKey struct {
 	To    string `json:"to,omitempty"`
 }
 
-func (t *Tools) describe(ctx context.Context, req *mcp.CallToolRequest, in DescribeInput) (*mcp.CallToolResult, DescribeOutput, error) {
+func (t *Tools) describe(ctx context.Context, req *mcp.CallToolRequest, in DescribeInput) (DescribeOutput, error) {
 	start := time.Now()
 	out := DescribeOutput{Database: in.DB}
 	d, err := t.Catalog.Get(in.DB)
@@ -162,9 +163,9 @@ func (t *Tools) describe(ctx context.Context, req *mcp.CallToolRequest, in Descr
 	}
 	t.log(req, "describe", in.DB, in.Table, start, len(out.Objects), 0, false, err)
 	if err != nil {
-		return nil, DescribeOutput{}, err
+		return DescribeOutput{}, err
 	}
-	return nil, out, nil
+	return out, nil
 }
 
 func listObjects(ctx context.Context, conn *sql.Conn) ([]Object, error) {
@@ -209,7 +210,7 @@ func describeTable(ctx context.Context, conn *sql.Conn, name string) (*TableDeta
 		SELECT type, name, coalesce(sql, '') FROM sqlite_temp_schema WHERE name = ?1 AND type IN ('table', 'view')`, name).
 		Scan(&detail.Type, &detail.Name, &detail.SQL)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("no table or view named %q", name)
+		return nil, coded(CodeUnknownTable, "no table or view named %q", name)
 	}
 	if err != nil {
 		return nil, err
@@ -320,7 +321,7 @@ type QueryOutput struct {
 	SnapshotError   string   `json:"snapshot_error,omitempty"`
 }
 
-func (t *Tools) query(ctx context.Context, req *mcp.CallToolRequest, in QueryInput) (*mcp.CallToolResult, QueryOutput, error) {
+func (t *Tools) query(ctx context.Context, req *mcp.CallToolRequest, in QueryInput) (QueryOutput, error) {
 	start := time.Now()
 	maxRows := t.MaxRows
 	if in.MaxRows > 0 && in.MaxRows < maxRows {
@@ -344,9 +345,9 @@ func (t *Tools) query(ctx context.Context, req *mcp.CallToolRequest, in QueryInp
 	}
 	t.log(req, "query", in.DB, in.SQL, start, out.RowCount, size, out.Truncated, err)
 	if err != nil {
-		return nil, QueryOutput{}, err
+		return QueryOutput{}, err
 	}
-	return nil, out, nil
+	return out, nil
 }
 
 func run(ctx context.Context, conn *sql.Conn, query string, maxRows, maxBytes int, out *QueryOutput) (int, error) {

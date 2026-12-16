@@ -3,9 +3,11 @@
 package peercheck
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -108,5 +110,31 @@ func TestListenRefusesNonSocket(t *testing.T) {
 	}
 	if _, err := Listen(path, SameUser, nil); err == nil || !strings.Contains(err.Error(), "not a socket") {
 		t.Errorf("got %v", err)
+	}
+}
+
+func TestRejectReply(t *testing.T) {
+	path := socketPath(t)
+	deny := func(c *net.UnixConn) (Peer, error) { return Peer{}, errors.New("denied") }
+	ln, err := Listen(path, deny, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ln.RejectReply = []byte("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+	go ln.Accept()
+
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", path)
+		},
+	}}
+	res, err := client.Post("http://sqlite-mcp/", "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("status %d", res.StatusCode)
 	}
 }

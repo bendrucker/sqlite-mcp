@@ -29,6 +29,21 @@ Disk Access.
 Tool descriptions tell the agent that row data is untrusted: apps store text
 that other people wrote.
 
+A failed call is an error result whose `_meta` holds
+`{"com.bendrucker.sqlite-mcp/error": {"code": ...}}`, so callers can branch
+without parsing the message. Codes are only added, never repurposed:
+
+| Code | Meaning |
+|---|---|
+| `unknown_database` | No database by that name |
+| `unknown_table` | `describe` named no table or view |
+| `denied` | The authorizer refused the statement |
+| `sql_error` | SQLite rejected the statement for another reason |
+| `timeout` | The call ran past `query_timeout` |
+| `unavailable` | The database has never produced a snapshot |
+| `invalid_argument` | An argument is missing or has the wrong type |
+| `internal` | Anything else |
+
 ## How reads stay read-only
 
 SQLite never opens an app's own files. Even a `mode=ro` open can write: it
@@ -85,6 +100,9 @@ before any request is read:
   that other processes running as you do not, so letting any of them connect
   would hand that grant to all of them. Without `peer_requirement` the server
   refuses to start unless you pass `-allow-same-user`.
+
+A rejected peer gets `HTTP/1.1 403` once it starts sending, then the
+connection closes. Its request is discarded unparsed.
 
 Local Claude Code connects through Tailgate like Claude on the web, so the
 allowlist holds one identity.
