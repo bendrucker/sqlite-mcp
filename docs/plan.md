@@ -64,7 +64,7 @@ Tests, the important part:
 
 ## Phase 4: databases
 
-- `mystuff`: notes on the item / item_value / attribute layout; a `mystuff_items` view flattening attribute values by name, built from the real schema once the server can describe it.
+- `mystuff`: notes on the item / item_value / attribute layout; views come from the MyStuff app pack (`items`, `item_fields`, `locations`) designed in [views.md](views.md).
 - `things`: notes on the main tables; views only if the agent keeps rebuilding the same joins.
 - Check after each app update that views still load (the startup report covers this).
 
