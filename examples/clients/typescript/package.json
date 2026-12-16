@@ -1,0 +1,21 @@
+{
+  "name": "sqlite-mcp-example-client",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "scripts": {
+    "test": "node --test",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "^2.5.0",
+    "lossless-json": "^4.3.0",
+    "undici": "^8.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.0"
+  }
+}

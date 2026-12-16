@@ -32,3 +32,41 @@ jobs:
         env:
           SIGN_IDENTITY: "-"
           ALLOW_ADHOC: "1"
+
+  examples:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: examples/clients/python/requirements.txt
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: examples/clients/typescript/package-lock.json
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: examples/clients/rust
+      - run: pip install -r examples/clients/python/requirements.txt
+      - working-directory: examples/clients/typescript
+        run: npm ci && npm run typecheck
+      - working-directory: examples/clients/rust
+        run: cargo fmt --check && cargo clippy --all-targets -- -D warnings
+      - name: Python
+        run: sh examples/clients/conformance.sh sh -c 'cd examples/clients/python && python -m unittest -v'
+      - name: TypeScript on Node
+        run: sh examples/clients/conformance.sh sh -c 'cd examples/clients/typescript && node --test'
+      - name: TypeScript on Bun
+        run: sh examples/clients/conformance.sh sh -c 'cd examples/clients/typescript && bun test'
+      - name: Rust
+        run: sh examples/clients/conformance.sh sh -c 'cd examples/clients/rust && cargo test -- --include-ignored'
