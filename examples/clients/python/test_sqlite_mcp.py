@@ -68,7 +68,7 @@ class Conformance(unittest.IsolatedAsyncioTestCase):
 
 class Connect(unittest.IsolatedAsyncioTestCase):
     async def test_not_running(self):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory(dir="/tmp") as d:
             with self.assertRaises(sqlite_mcp.NotRunningError):
                 async with sqlite_mcp.Client(os.path.join(d, "missing.sock")):
                     pass

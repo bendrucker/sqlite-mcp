@@ -119,7 +119,7 @@ async fn returns_error_codes() {
 
 #[tokio::test]
 async fn not_running() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
     let err = Client::connect(dir.path().join("missing.sock"))
         .await
         .expect_err("connect should fail");
@@ -128,7 +128,7 @@ async fn not_running() {
 
 #[tokio::test]
 async fn not_authorized() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
     let path = dir.path().join("s.sock");
     let listener = tokio::net::UnixListener::bind(&path).unwrap();
     // What the server sends a peer it won't serve.
