@@ -1,0 +1,21 @@
+# An example view pack for the test fixture's inventory database: items with
+# fields stored one row per value. Check it with:
+#
+#   sqlite-mcp check-pack examples/pack
+
+name = "inventory"
+description = "Items and their fields from the example inventory app."
+
+# Accept a database only when this query returns a row. A real app's pack
+# matches on the app's own metadata, such as a schema version table, and
+# lists only the versions it has been checked against.
+match = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'item_value'"
+
+# Default row cap for materialized views.
+max_rows = 10000
+
+# Every table and column the match query and views read.
+[requires]
+item = ["id", "name", "created"]
+attribute = ["id", "name"]
+item_value = ["item_id", "attribute_id", "value"]

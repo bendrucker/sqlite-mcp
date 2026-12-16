@@ -5,6 +5,8 @@ query_log = "~/.local/state/sqlite-mcp/queries.jsonl"
 query_timeout = "5s"
 max_rows = 200
 max_bytes = 262144
+# SQLite's memory cap across every snapshot and materialized view, in bytes.
+heap_limit = 1073741824
 
 # macOS: the code requirement a connecting process must satisfy. Print a
 # client's designated requirement with: codesign -d -r- /path/to/tailgate
@@ -15,7 +17,10 @@ name = "mystuff"
 # The folder under db/ is a per-install UUID; the glob must match exactly one file.
 path = "~/Library/Containers/com.maddyhome.iphone.MyStuff2Pro/Data/Library/Application Support/db/*/mystuff.db"
 notes = "notes/mystuff.md"
+# A view pack directory, relative to this file. See docs/views.md.
+# pack = "~/src/mystuff-pack"
 refresh = "30s"
+refresh_timeout = "30s"
 
 # Things keeps its database in a group container. The glob must match exactly
 # one file, so it skips the Backups folder beside it.

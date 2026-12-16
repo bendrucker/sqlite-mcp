@@ -13,6 +13,7 @@ import (
 
 	"github.com/bendrucker/sqlite-mcp/internal/catalog"
 	"github.com/bendrucker/sqlite-mcp/internal/config"
+	"github.com/bendrucker/sqlite-mcp/internal/pack"
 	"github.com/bendrucker/sqlite-mcp/internal/querylog"
 	"github.com/bendrucker/sqlite-mcp/internal/testdb"
 )
@@ -20,11 +21,16 @@ import (
 func session(t *testing.T, maxRows, maxBytes int) (*mcp.ClientSession, string) {
 	t.Helper()
 	ctx := context.Background()
+	p, err := pack.Load(filepath.Join("..", "..", "examples", "pack"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	cat := catalog.New([]config.Database{{
 		Name:      "app",
 		Path:      testdb.Create(t),
 		NotesText: "# Bike parts inventory\n\nCounts live in item_value.",
-		Views:     map[string]string{"names": "SELECT name FROM item"},
+		PackData:  p,
+		Views:     map[string]string{"names": "SELECT name FROM items"},
 	}})
 	t.Cleanup(func() { cat.Close() })
 	cat.RefreshAll(ctx)
@@ -75,7 +81,7 @@ func TestListDatabases(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 	db := out.Databases[0]
-	if db.Name != "app" || db.Notes != "Bike parts inventory" || db.TakenAt == nil || db.SizeBytes == 0 || len(db.Views) != 1 {
+	if db.Name != "app" || db.Notes != "Bike parts inventory" || db.TakenAt == nil || db.SizeBytes == 0 || len(db.Views) != 1 || db.Pack == nil || len(db.Pack.Views) != 2 {
 		t.Errorf("%+v", db)
 	}
 }
@@ -95,6 +101,18 @@ func TestDescribe(t *testing.T) {
 	}
 	if found["item"].Rows == nil || *found["item"].Rows != 2 || found["names"].Type != "view" || found["item_value_item"].Type != "index" {
 		t.Errorf("objects: %+v", out.Objects)
+	}
+	if o := found["items"]; o.Type != "view" || o.Source != "pack" || !o.Materialized || o.Rows == nil || *o.Rows != 2 {
+		t.Errorf("materialized pack view: %+v", o)
+	}
+	if o := found["item_fields"]; o.Source != "pack" || o.Materialized {
+		t.Errorf("pack view: %+v", o)
+	}
+	if found["names"].Source != "config" || found["item"].Source != "" {
+		t.Errorf("sources: %+v", out.Objects)
+	}
+	if out.Pack == nil || out.Pack.Name != "inventory" || !strings.Contains(out.PackNotes, "Inventory views") {
+		t.Errorf("pack: %+v %q", out.Pack, out.PackNotes)
 	}
 
 	out, res = call[DescribeOutput](t, cs, "describe", map[string]any{"db": "app", "table": "item_value"})

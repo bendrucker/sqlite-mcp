@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bendrucker/sqlite-mcp/internal/config"
+	"github.com/bendrucker/sqlite-mcp/internal/pack"
 	"github.com/bendrucker/sqlite-mcp/internal/sandbox"
 	"github.com/bendrucker/sqlite-mcp/internal/snapshot"
 )
@@ -30,14 +31,23 @@ func New(dbs []config.Database) *Catalog {
 		for _, name := range slices.Sorted(maps.Keys(d.Views)) {
 			views = append(views, sandbox.View{Name: name, SQL: d.Views[name]})
 		}
-		c.byName[d.Name] = &Database{
-			Name:    d.Name,
-			Pattern: d.Path,
-			Notes:   d.NotesText,
-			views:   views,
-			refresh: d.Refresh.Duration,
-			now:     time.Now,
+		db := &Database{
+			Name:           d.Name,
+			Pattern:        d.Path,
+			Notes:          d.NotesText,
+			pack:           d.PackData,
+			views:          views,
+			refresh:        d.Refresh.Duration,
+			refreshTimeout: d.RefreshTimeout.Duration,
+			now:            time.Now,
 		}
+		if db.refreshTimeout == 0 {
+			db.refreshTimeout = config.DefaultRefreshTimeout
+		}
+		if d.PackData != nil {
+			db.PackNotes = d.PackData.Notes
+		}
+		c.byName[d.Name] = db
 	}
 	return c
 }
@@ -85,21 +95,24 @@ func (c *Catalog) Close() error {
 
 // Database is one configured source and its current snapshot.
 type Database struct {
-	Name    string
-	Pattern string
-	Notes   string
+	Name      string
+	Pattern   string
+	Notes     string
+	PackNotes string
 
-	views   []sandbox.View
-	refresh time.Duration
-	now     func() time.Time
+	pack           *pack.Pack
+	views          []sandbox.View
+	refresh        time.Duration
+	refreshTimeout time.Duration
+	now            func() time.Time
 
-	mu        sync.Mutex
-	snap      *snapshot.Snapshot
-	viewState []sandbox.ViewStatus
-	source    string
-	stamp     stamp
-	checked   time.Time
-	lastErr   error
+	mu      sync.Mutex
+	snap    *snapshot.Snapshot
+	setup   sandbox.Result
+	source  string
+	stamp   stamp
+	checked time.Time
+	lastErr error
 }
 
 // Status describes a database's snapshot.
@@ -111,11 +124,14 @@ type Status struct {
 	AgeSeconds float64              `json:"snapshot_age_seconds,omitempty"`
 	TookMillis int64                `json:"snapshot_took_ms,omitempty"`
 	Error      string               `json:"error,omitempty"`
+	Pack       *sandbox.PackStatus  `json:"pack,omitempty"`
 	Views      []sandbox.ViewStatus `json:"views,omitempty"`
 }
 
 // Use runs fn against the current snapshot, refreshing it first if the source
-// changed and the refresh interval has passed. If a refresh fails and an older
+// changed and the refresh interval has passed. A refresh runs on its own
+// deadline, so a caller that gives up doesn't cancel it halfway, and fn's
+// own deadline should start when fn does. If a refresh fails and an older
 // snapshot exists, fn runs against the older one and Status.Error says why.
 func (d *Database) Use(ctx context.Context, fn func(conn *sql.Conn, st Status) error) error {
 	d.mu.Lock()
@@ -135,7 +151,7 @@ func (d *Database) Status() Status {
 }
 
 func (d *Database) statusLocked() Status {
-	st := Status{Name: d.Name, Path: d.source, Views: d.viewState}
+	st := Status{Name: d.Name, Path: d.source, Pack: d.setup.Pack, Views: d.setup.Views}
 	if st.Path == "" {
 		st.Path = d.Pattern
 	}
@@ -173,21 +189,35 @@ func (d *Database) refreshLocked(ctx context.Context, force bool) {
 		return
 	}
 
-	snap, err := snapshot.Take(ctx, source)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), d.refreshTimeout)
+	defer cancel()
+	snap, setup, err := d.take(ctx, source)
 	if err != nil {
-		d.lastErr = err
-		return
-	}
-	views, err := sandbox.Apply(ctx, snap.Conn, slices.Clone(d.views))
-	if err != nil {
-		snap.Close()
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = fmt.Errorf("refresh timed out after %s: %w", d.refreshTimeout, err)
+		}
 		d.lastErr = err
 		return
 	}
 	if d.snap != nil {
 		d.snap.Close()
 	}
-	d.snap, d.viewState, d.source, d.stamp, d.lastErr = snap, views, source, s, nil
+	d.snap, d.setup, d.source, d.stamp, d.lastErr = snap, setup, source, s, nil
+}
+
+// take snapshots source and sets it up. On any error the new snapshot is
+// closed whole, so there is nothing to roll back.
+func (d *Database) take(ctx context.Context, source string) (*snapshot.Snapshot, sandbox.Result, error) {
+	snap, err := snapshot.Take(ctx, source)
+	if err != nil {
+		return nil, sandbox.Result{}, err
+	}
+	setup, err := sandbox.Apply(ctx, snap.Conn, sandbox.Setup{Pack: d.pack, Views: slices.Clone(d.views)})
+	if err != nil {
+		snap.Close()
+		return nil, sandbox.Result{}, err
+	}
+	return snap, setup, nil
 }
 
 // stamp identifies a version of a database file and its write-ahead log.

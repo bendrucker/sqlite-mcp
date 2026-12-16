@@ -22,8 +22,11 @@ import (
 
 	"github.com/bendrucker/sqlite-mcp/internal/catalog"
 	"github.com/bendrucker/sqlite-mcp/internal/config"
+	"github.com/bendrucker/sqlite-mcp/internal/pack"
+	"github.com/bendrucker/sqlite-mcp/internal/packcheck"
 	"github.com/bendrucker/sqlite-mcp/internal/peercheck"
 	"github.com/bendrucker/sqlite-mcp/internal/querylog"
+	"github.com/bendrucker/sqlite-mcp/internal/sandbox"
 	"github.com/bendrucker/sqlite-mcp/internal/tools"
 )
 
@@ -38,14 +41,25 @@ func run() error {
 	configPath := flag.String("config", "~/.config/sqlite-mcp/config.toml", "configuration file")
 	allowSameUser := flag.Bool("allow-same-user", false, "on macOS, accept any process running as this user instead of checking peer_requirement (unsafe once the server holds privacy grants)")
 	flag.Usage = func() {
-		fmt.Fprintf(flag.CommandLine.Output(), "usage: sqlite-mcp [flags] [serve|check]\n\n  serve  listen on the configured socket (default)\n  check  snapshot every database, print their status and exit\n\n")
+		fmt.Fprintf(flag.CommandLine.Output(), "usage: sqlite-mcp [flags] [serve|check]\n       sqlite-mcp check-pack [-db path] dir\n\n"+
+			"  serve       listen on the configured socket (default)\n"+
+			"  check       snapshot every database, print their status and exit\n"+
+			"  check-pack  apply the view pack in dir to its testdata fixture, or to the\n"+
+			"              database at -db, and check that requires covers every read\n\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
 
+	if flag.Arg(0) == "check-pack" {
+		return checkPack(flag.Args()[1:])
+	}
+
 	cfg, err := config.Load(config.ExpandHome(*configPath))
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
+	}
+	if err := sandbox.SetHeapLimit(cfg.HeapLimit); err != nil {
+		return err
 	}
 	cat := catalog.New(cfg.Databases)
 	defer cat.Close()
@@ -76,6 +90,40 @@ func check(cat *catalog.Catalog) error {
 	return nil
 }
 
+func checkPack(args []string) error {
+	fs := flag.NewFlagSet("check-pack", flag.ContinueOnError)
+	db := fs.String("db", "", "database to check against instead of the pack's testdata fixture; it is copied, never opened in place")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: sqlite-mcp check-pack [-db path] dir")
+	}
+	p, err := pack.Load(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	path := *db
+	if path != "" {
+		if path, err = config.Resolve(config.ExpandHome(path)); err != nil {
+			return err
+		}
+	}
+	report, err := packcheck.Check(context.Background(), p, path)
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(report); err != nil {
+		return err
+	}
+	if !report.OK() {
+		return fmt.Errorf("pack %s failed its check", p.Name)
+	}
+	return nil
+}
+
 func serve(cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
@@ -100,6 +148,9 @@ func serve(cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 			continue
 		}
 		logger.Info("database ready", append(attrs, "took_ms", s.TookMillis)...)
+		if s.Pack != nil && s.Pack.Error != "" {
+			logger.Warn("pack failed", "db", s.Name, "pack", s.Pack.Name, "error", s.Pack.Error)
+		}
 		for _, v := range s.Views {
 			if v.Error != "" {
 				logger.Warn("view failed", "db", s.Name, "view", v.Name, "error", v.Error)

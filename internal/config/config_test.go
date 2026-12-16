@@ -49,6 +49,59 @@ items = "SELECT 1"
 	}
 }
 
+const testPack = `
+name = "inventory"
+match = "SELECT 1"
+[requires]
+item = ["id"]
+`
+
+func TestLoadPack(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "packs/inventory/pack.toml", testPack)
+	write(t, dir, "packs/inventory/views/10_items.sql", "SELECT id FROM item")
+	write(t, dir, "packs/inventory/notes.md", "# Inventory\n")
+	p := write(t, dir, "config.toml", `
+socket = "/tmp/x.sock"
+[[databases]]
+name = "app"
+path = "/data/app.db"
+pack = "packs/inventory"
+refresh_timeout = "1m"
+[databases.views]
+item_names = "SELECT name FROM items"
+`)
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := c.Databases[0]
+	if d.PackData == nil || d.PackData.Name != "inventory" || d.PackData.Notes != "# Inventory\n" {
+		t.Errorf("pack: %+v", d.PackData)
+	}
+	if d.Pack != filepath.Join(dir, "packs/inventory") || d.RefreshTimeout.Duration != time.Minute {
+		t.Errorf("database: %+v", d)
+	}
+	if c.HeapLimit != DefaultHeapLimit {
+		t.Errorf("heap limit: %d", c.HeapLimit)
+	}
+
+	// A config view can't take a pack view's name.
+	write(t, dir, "config.toml", strings.Replace(mustRead(t, p), "item_names", "items", 1))
+	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), `view "items" is defined by pack inventory`) {
+		t.Errorf("collision: %v", err)
+	}
+}
+
+func mustRead(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 func TestLoadErrors(t *testing.T) {
 	cases := map[string]string{
 		"socket is required": `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/a"`,
@@ -57,6 +110,7 @@ func TestLoadErrors(t *testing.T) {
 		"unknown keys":       `socket = "s"` + "\n" + `sockett = "s"` + "\n" + `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/a"`,
 		"notes":              `socket = "s"` + "\n" + `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/a"` + "\n" + `notes = "missing.md"`,
 		"at least one":       `socket = "s"`,
+		"pack.toml":          `socket = "s"` + "\n" + `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/a"` + "\n" + `pack = "missing"`,
 		"view name":          `socket = "s"` + "\n" + `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/a"` + "\n" + `[databases.views]` + "\n" + `"bad view" = "SELECT 1"`,
 	}
 	for want, content := range cases {
