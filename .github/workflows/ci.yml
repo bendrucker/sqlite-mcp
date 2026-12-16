@@ -26,9 +26,6 @@ jobs:
       - run: go vet ./...
       - run: test -z "$(gofmt -l .)"
       - run: go test -race ./...
-      - name: Go client
-        working-directory: clients/go
-        run: go vet ./... && go test -race ./...
       - name: Build the app bundle
         if: runner.os == 'macOS'
         run: make bundle

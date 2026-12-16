@@ -2,13 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	sqlitemcp "github.com/bendrucker/sqlite-mcp/clients/go"
+	sqlitemcp "github.com/bendrucker/sqlite-mcp/examples/clients/go"
 	"github.com/bendrucker/sqlite-mcp/internal/catalog"
 	"github.com/bendrucker/sqlite-mcp/internal/config"
 	"github.com/bendrucker/sqlite-mcp/internal/testdb"
@@ -47,10 +48,9 @@ func TestGoClient(t *testing.T) {
 		}
 	})
 
-	c := sqlitemcp.New(cfg.Socket)
-	var dbs []sqlitemcp.Database
+	var c *sqlitemcp.Client
 	for deadline := time.Now().Add(5 * time.Second); ; {
-		if dbs, err = c.ListDatabases(context.Background()); !errors.Is(err, sqlitemcp.ErrNotRunning) || time.Now().After(deadline) {
+		if c, err = sqlitemcp.Connect(context.Background(), cfg.Socket); !errors.Is(err, sqlitemcp.ErrNotRunning) || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -58,7 +58,13 @@ func TestGoClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(dbs) != 1 || dbs[0].Name != "app" || dbs[0].SnapshotTaken == nil {
+	defer c.Close()
+
+	dbs, err := c.ListDatabases(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dbs) != 1 || dbs[0].Name != "app" || dbs[0].SizeBytes == 0 {
 		t.Errorf("databases: %+v", dbs)
 	}
 
@@ -66,6 +72,11 @@ func TestGoClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	big, err := c.Query(context.Background(), "app", "SELECT 9007199254740993 AS n")
+	if err != nil || big.Rows[0][0] != json.Number("9007199254740993") {
+		t.Errorf("large integer: %+v, %v", big, err)
+	}
+
 	type item struct {
 		ID   int64  `json:"id"`
 		Name string `json:"name"`
