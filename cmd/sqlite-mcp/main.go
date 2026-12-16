@@ -68,7 +68,9 @@ func run() error {
 	case "check":
 		return check(cat)
 	case "", "serve":
-		return serve(cfg, cat, *allowSameUser)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return serve(ctx, cfg, cat, *allowSameUser)
 	default:
 		flag.Usage()
 		return fmt.Errorf("unknown command %q", cmd)
@@ -90,7 +92,8 @@ func check(cat *catalog.Catalog) error {
 	return nil
 }
 
-func serve(cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
+// serve answers on the socket until ctx is done.
+func serve(ctx context.Context, cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	check, err := peerCheck(cfg.Callers, allowSameUser)
@@ -103,9 +106,6 @@ func serve(cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 		return fmt.Errorf("query log: %w", err)
 	}
 	defer qlog.Close()
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	for _, s := range cat.RefreshAll(ctx) {
 		attrs := []any{"db", s.Name, "path", s.Path}
