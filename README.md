@@ -30,6 +30,21 @@ Disk Access.
 Tool descriptions tell the agent that row data is untrusted: apps store text
 that other people wrote.
 
+A failed call is an error result whose `_meta` holds
+`{"com.bendrucker.sqlite-mcp/error": {"code": ...}}`, so callers can branch
+without parsing the message. Codes are only added, never repurposed:
+
+| Code | Meaning |
+|---|---|
+| `unknown_database` | No database by that name |
+| `unknown_table` | `describe` named no table or view |
+| `denied` | The authorizer refused the statement |
+| `sql_error` | SQLite rejected the statement for another reason |
+| `timeout` | The call ran past `query_timeout` |
+| `unavailable` | The database has never produced a snapshot |
+| `invalid_argument` | An argument is missing or has the wrong type |
+| `internal` | Anything else |
+
 ## How reads stay read-only
 
 SQLite never opens an app's own files. Even a `mode=ro` open can write: it
@@ -84,15 +99,28 @@ before any request is read:
 
 - **Linux:** the peer's uid (`SO_PEERCRED`) must match the server's.
 - **macOS:** the peer must run as the server's user, and the code behind its
-  audit token (`LOCAL_PEERTOKEN`) must satisfy `peer_requirement`, normally
-  Tailgate's designated requirement (`codesign -d -r- /path/to/tailgate`). A
-  uid check alone is not enough there: the server will hold a privacy grant
+  audit token (`LOCAL_PEERTOKEN`) must satisfy a caller's `requirement`,
+  normally a client's designated requirement (`codesign -d -r- /path/to/tailgate`).
+  A uid check alone is not enough there: the server will hold a privacy grant
   that other processes running as you do not, so letting any of them connect
-  would hand that grant to all of them. Without `peer_requirement` the server
+  would hand that grant to all of them. A caller without a `requirement`
   refuses to start unless you pass `-allow-same-user`.
 
-Local Claude Code connects through Tailgate like Claude on the web, so the
-allowlist holds one identity.
+Each `[[callers]]` entry names a client, its `requirement` and the
+`databases` it can use (`["*"]` for all). A peer is matched to the first
+caller it satisfies, so a caller without a requirement must come last. A
+database outside the caller's list is answered as `unknown_database` and left
+out of `list_databases`. The query log records the caller. With no callers, the
+server reads `peer_requirement` (deprecated) as a caller named `default` with
+every database, or makes that caller with no requirement.
+
+A rejected peer gets `HTTP/1.1 403` once it starts sending, then the
+connection closes. Its request is discarded unparsed.
+
+Local Claude Code connects through Tailgate like Claude on the web, so
+Tailgate is the first caller. Another MCP server becomes a caller once it ships
+as a signed executable, since an interpreter's identity covers every script it
+runs.
 
 ## Configuration
 
@@ -136,8 +164,14 @@ Certificate, type Code Signing), or set `SIGN_IDENTITY` to another one.
 mkdir -p ~/.config/sqlite-mcp
 cp examples/config.toml ~/.config/sqlite-mcp/config.toml   # then edit
 cp -R examples/notes ~/.config/sqlite-mcp/notes
-make install     # build, sign, copy to ~/.local/libexec, start the agent
+make install     # build, sign, copy to ~/.local/libexec, load the agent
 ```
+
+The agent is socket-activated: launchd creates the socket at login and starts
+the server on the first connection, so a client that connects while it starts
+or restarts waits instead of failing. `sqlite-mcp launchd-plist` writes the
+agent from the config, so the two can't disagree about the socket's path.
+Started any other way, the server opens the socket itself.
 
 The first run is denied and macOS posts a "Data Access Blocked"
 notification, which adds sqlite-mcp to Files & Folders. Turn on its toggles

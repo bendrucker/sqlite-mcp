@@ -26,13 +26,19 @@ INSERT INTO item_value VALUES (1, 1, '3'), (1, 2, 'A1'), (2, 1, '10'), (2, 2, 'B
 func Create(t testing.TB) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "app.db")
-	db, err := sql.Open("sqlite3", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.Exec(Schema); err != nil {
+	if err := Write(path); err != nil {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// Write writes a fixture database at path.
+func Write(path string) error {
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	_, err = db.Exec(Schema)
+	return err
 }

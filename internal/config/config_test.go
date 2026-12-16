@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,6 +48,17 @@ items = "SELECT 1"
 	if d.Refresh.Duration != time.Minute || d.NotesText != "# App\n" || d.Views["items"] != "SELECT 1" {
 		t.Errorf("database: %+v", d)
 	}
+}
+
+func caller(name, requirement, databases string) string {
+	s := "\n[[callers]]\nname = \"" + name + "\"\n"
+	if requirement != "" {
+		s += "requirement = \"" + requirement + "\"\n"
+	}
+	if databases != "" {
+		s += "databases = [" + databases + "]\n"
+	}
+	return s
 }
 
 const testPack = `
@@ -103,15 +115,23 @@ func mustRead(t *testing.T, p string) string {
 }
 
 func TestLoadErrors(t *testing.T) {
+	base := `socket = "s"` + "\n" + `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/a"` + "\n"
 	cases := map[string]string{
-		"socket is required": `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/a"`,
-		"must match":         `socket = "s"` + "\n" + `[[databases]]` + "\n" + `name = "Bad-Name"` + "\n" + `path = "/a"`,
-		"duplicate name":     `socket = "s"` + "\n" + `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/a"` + "\n" + `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/b"`,
-		"unknown keys":       `socket = "s"` + "\n" + `sockett = "s"` + "\n" + `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/a"`,
-		"notes":              `socket = "s"` + "\n" + `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/a"` + "\n" + `notes = "missing.md"`,
-		"at least one":       `socket = "s"`,
-		"pack.toml":          `socket = "s"` + "\n" + `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/a"` + "\n" + `pack = "missing"`,
-		"view name":          `socket = "s"` + "\n" + `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/a"` + "\n" + `[databases.views]` + "\n" + `"bad view" = "SELECT 1"`,
+		"socket is required":      `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/a"`,
+		"must match":              `socket = "s"` + "\n" + `[[databases]]` + "\n" + `name = "Bad-Name"` + "\n" + `path = "/a"`,
+		"duplicate name":          `socket = "s"` + "\n" + `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/a"` + "\n" + `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/b"`,
+		"unknown keys":            `socket = "s"` + "\n" + `sockett = "s"` + "\n" + `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/a"`,
+		"notes":                   `socket = "s"` + "\n" + `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/a"` + "\n" + `notes = "missing.md"`,
+		"at least one":            `socket = "s"`,
+		"cannot be used together": `socket = "s"` + "\n" + `peer_requirement = "x"` + "\n" + base[len(`socket = "s"`+"\n"):] + caller("a", "", `"*"`),
+		"must be the last caller": base + caller("a", "", `"*"`) + caller("b", `identifier \"x\"`, `"*"`),
+		"databases is required":   base + caller("a", "", ""),
+		"must be the only":        base + caller("a", "", `"*", "a"`),
+		"unknown database":        base + caller("a", "", `"nope"`),
+		"caller \"a\": duplicate": base + caller("a", `identifier \"x\"`, `"a"`) + caller("a", "", `"a"`),
+		"caller 0: name":          base + caller("A", "", `"a"`),
+		"view name":               `socket = "s"` + "\n" + `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/a"` + "\n" + `[databases.views]` + "\n" + `"bad view" = "SELECT 1"`,
+		"pack.toml":               `socket = "s"` + "\n" + `[[databases]]` + "\n" + `name = "a"` + "\n" + `path = "/a"` + "\n" + `pack = "missing"`,
 	}
 	for want, content := range cases {
 		t.Run(want, func(t *testing.T) {
@@ -119,6 +139,31 @@ func TestLoadErrors(t *testing.T) {
 			_, err := Load(p)
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("got %v, want error containing %q", err, want)
+			}
+		})
+	}
+}
+
+func TestCallers(t *testing.T) {
+	db := "\n[[databases]]\nname = \"a\"\npath = \"/a\"\n[[databases]]\nname = \"b\"\npath = \"/b\"\n"
+	cases := []struct {
+		name, content string
+		want          []Caller
+	}{
+		{"none", `socket = "s"` + db, []Caller{{Name: DefaultCaller, Databases: []string{"*"}}}},
+		{"peer_requirement", `socket = "s"` + "\n" + `peer_requirement = "identifier \"t\""` + db,
+			[]Caller{{Name: DefaultCaller, Requirement: `identifier "t"`, Databases: []string{"*"}}}},
+		{"callers", `socket = "s"` + db + caller("tailgate", `identifier \"t\"`, `"a"`) + caller("shell", "", `"*"`),
+			[]Caller{{Name: "tailgate", Requirement: `identifier "t"`, Databases: []string{"a"}}, {Name: "shell", Databases: []string{"*"}}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := Load(write(t, t.TempDir(), "config.toml", tc.content))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fmt.Sprint(c.Callers) != fmt.Sprint(tc.want) {
+				t.Errorf("got %+v, want %+v", c.Callers, tc.want)
 			}
 		})
 	}

@@ -13,6 +13,7 @@ import (
 type Entry struct {
 	Time       time.Time `json:"time"`
 	Peer       string    `json:"peer,omitempty"`
+	Caller     string    `json:"caller,omitempty"`
 	Tool       string    `json:"tool"`
 	Database   string    `json:"db,omitempty"`
 	SQL        string    `json:"sql,omitempty"`

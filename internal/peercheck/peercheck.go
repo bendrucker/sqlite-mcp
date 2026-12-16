@@ -3,16 +3,18 @@
 // A socket's file permissions decide who can connect, which on a single-user
 // machine means every process the user runs. The server holds privacy grants
 // that those processes may not have, so each connection's peer is checked on
-// accept and rejected connections are closed before any byte is read.
+// accept, and a rejected connection's input is never parsed.
 package peercheck
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Peer is a verified connection peer.
@@ -21,10 +23,15 @@ type Peer struct {
 	PID int `json:"pid,omitempty"`
 	// Identity names what was verified, such as a code-signing identity.
 	Identity string `json:"identity,omitempty"`
+	// Caller is the name of the rule the peer matched.
+	Caller string `json:"caller,omitempty"`
 }
 
 func (p Peer) String() string {
 	s := fmt.Sprintf("uid=%d", p.UID)
+	if p.Caller != "" {
+		s = "caller=" + p.Caller + " " + s
+	}
 	if p.PID != 0 {
 		s += fmt.Sprintf(" pid=%d", p.PID)
 	}
@@ -37,11 +44,43 @@ func (p Peer) String() string {
 // Check verifies a connection's peer, returning an error to reject it.
 type Check func(*net.UnixConn) (Peer, error)
 
+// Rule names the peers that pass a check.
+type Rule struct {
+	Name  string
+	Check Check
+}
+
+// FirstMatch returns a Check that tries rules in order and names the peer
+// after the first that accepts it. A peer no rule accepts is rejected with
+// every rule's reason.
+func FirstMatch(rules ...Rule) Check {
+	return func(c *net.UnixConn) (Peer, error) {
+		errs := make([]error, 0, len(rules))
+		for _, r := range rules {
+			p, err := r.Check(c)
+			if err == nil {
+				p.Caller = r.Name
+				return p, nil
+			}
+			errs = append(errs, fmt.Errorf("%s: %w", r.Name, err))
+		}
+		if len(errs) == 0 {
+			return Peer{}, errors.New("no callers are configured")
+		}
+		return Peer{}, errors.Join(errs...)
+	}
+}
+
 // Listener wraps a Unix socket listener and returns only checked connections.
 type Listener struct {
 	*net.UnixListener
 	check    Check
 	onReject func(error)
+
+	// RejectReply, if set, is written to a rejected connection before it is
+	// closed, such as a fixed HTTP 403. Nothing is read from the connection
+	// first. Set it before the first Accept.
+	RejectReply []byte
 }
 
 // Listen prepares the socket's directory, removes a stale socket and listens.
@@ -69,6 +108,26 @@ func Listen(path string, check Check, onReject func(error)) (*Listener, error) {
 	return &Listener{UnixListener: ln, check: check, onReject: onReject}, nil
 }
 
+// Adopt checks connections on a socket someone else opened, such as launchd.
+// The socket must be listening at path, in a directory PrepareDir accepts,
+// and closed to other users.
+func Adopt(path string, ln *net.UnixListener, check Check, onReject func(error)) (*Listener, error) {
+	if got := ln.Addr().String(); got != path {
+		return nil, fmt.Errorf("adopted socket listens at %q, not %q", got, path)
+	}
+	if err := PrepareDir(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("%s has mode %v; want a socket with 0600", path, fi.Mode())
+	}
+	return &Listener{UnixListener: ln, check: check, onReject: onReject}, nil
+}
+
 // Accept returns the next connection whose peer passes the check.
 func (l *Listener) Accept() (net.Conn, error) {
 	for {
@@ -78,7 +137,7 @@ func (l *Listener) Accept() (net.Conn, error) {
 		}
 		peer, err := l.check(c)
 		if err != nil {
-			c.Close()
+			l.reject(c)
 			if l.onReject != nil {
 				l.onReject(err)
 			}
@@ -86,6 +145,37 @@ func (l *Listener) Accept() (net.Conn, error) {
 		}
 		return &Conn{UnixConn: c, Peer: peer}, nil
 	}
+}
+
+// rejecting bounds the rejected connections held open at once.
+var rejecting = make(chan struct{}, 16)
+
+func (l *Listener) reject(c *net.UnixConn) {
+	if len(l.RejectReply) == 0 {
+		c.Close()
+		return
+	}
+	select {
+	case rejecting <- struct{}{}:
+	default:
+		c.Close()
+		return
+	}
+	go func() {
+		defer func() { <-rejecting }()
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(time.Second))
+		// Reply once the peer has started its request, since HTTP clients
+		// drop a response that arrives before they send one. Closing with
+		// the request unread would reset the connection and lose the reply,
+		// so input is discarded until the peer closes. It is never parsed.
+		if _, err := c.Read(make([]byte, 1)); err != nil {
+			return
+		}
+		c.Write(l.RejectReply)
+		c.CloseWrite()
+		io.Copy(io.Discard, io.LimitReader(c, 1<<20))
+	}()
 }
 
 // Conn is an accepted connection with its verified peer.

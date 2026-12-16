@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.bendrucker.sqlite-mcp</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/me/.local/libexec/SQLite MCP.app/Contents/MacOS/sqlite-mcp</string>
+    <string>-config</string>
+    <string>/Users/me/.config/sqlite-mcp/config.toml</string>
+    <string>serve</string>
+  </array>
+  <key>Sockets</key>
+  <dict>
+    <key>Listener</key>
+    <dict>
+      <key>SockPathName</key>
+      <string>/Users/me/.local/state/sqlite-mcp/sqlite-mcp.sock</string>
+      <key>SockPathMode</key>
+      <integer>384</integer>
+    </dict>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>StandardOutPath</key>
+  <string>/Users/me/Library/Logs/sqlite-mcp.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/me/Library/Logs/sqlite-mcp.log</string>
+</dict>
+</plist>

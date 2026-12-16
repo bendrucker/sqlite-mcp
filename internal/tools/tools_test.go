@@ -191,3 +191,119 @@ func TestQueryCaps(t *testing.T) {
 		t.Errorf("bytes: %+v", out)
 	}
 }
+
+func errorCode(res *mcp.CallToolResult) Code {
+	m, _ := res.Meta[ErrorMetaKey].(map[string]any)
+	code, _ := m["code"].(string)
+	return Code(code)
+}
+
+func TestErrorCodes(t *testing.T) {
+	cs, _ := session(t, 200, 256<<10)
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+		want Code
+	}{
+		{"query", map[string]any{"db": "nope", "sql": "SELECT 1"}, CodeUnknownDatabase},
+		{"describe", map[string]any{"db": "nope"}, CodeUnknownDatabase},
+		{"describe", map[string]any{"db": "app", "table": "nope"}, CodeUnknownTable},
+		{"query", map[string]any{"db": "app", "sql": "DELETE FROM item"}, CodeDenied},
+		{"query", map[string]any{"db": "app", "sql": "ATTACH 'x' AS y"}, CodeDenied},
+		{"query", map[string]any{"db": "app", "sql": "SELEC 1"}, CodeSQL},
+		{"query", map[string]any{"db": "app", "sql": "SELECT * FROM missing"}, CodeSQL},
+		{"query", map[string]any{"db": "app", "sql": "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c"}, CodeTimeout},
+		{"query", map[string]any{"db": "app"}, CodeInvalidArgument},
+		{"query", map[string]any{"db": "app", "sql": 1}, CodeInvalidArgument},
+	} {
+		_, res := call[any](t, cs, tc.tool, tc.args)
+		if !res.IsError {
+			t.Errorf("%s %v: succeeded", tc.tool, tc.args)
+			continue
+		}
+		if got := errorCode(res); got != tc.want {
+			t.Errorf("%s %v: code %q, want %q (%v)", tc.tool, tc.args, got, tc.want, res.Content[0].(*mcp.TextContent).Text)
+		}
+	}
+
+	_, res := call[ListOutput](t, cs, "list_databases", nil)
+	if res.IsError || res.Meta[ErrorMetaKey] != nil {
+		t.Errorf("success carries an error code: %+v", res.Meta)
+	}
+}
+
+func TestErrorCodeUnavailable(t *testing.T) {
+	cat := catalog.New([]config.Database{{Name: "gone", Path: filepath.Join(t.TempDir(), "missing.db")}})
+	t.Cleanup(func() { cat.Close() })
+	tl := &Tools{Catalog: cat, Timeout: time.Second, MaxRows: 10, MaxBytes: 1 << 10}
+	_, err := tl.query(context.Background(), nil, QueryInput{DB: "gone", SQL: "SELECT 1"})
+	if got := Classify(err); got != CodeUnavailable {
+		t.Errorf("code %q for %v", got, err)
+	}
+}
+
+func TestScopes(t *testing.T) {
+	ctx := context.Background()
+	cat := catalog.New([]config.Database{
+		{Name: "app", Path: testdb.Create(t)},
+		{Name: "secret", Path: testdb.Create(t)},
+	})
+	t.Cleanup(func() { cat.Close() })
+	cat.RefreshAll(ctx)
+
+	connect := func(caller string) *mcp.ClientSession {
+		server := mcp.NewServer(&mcp.Implementation{Name: "sqlite-mcp", Version: "test"}, nil)
+		(&Tools{
+			Catalog: cat, Timeout: time.Second, MaxRows: 10, MaxBytes: 1 << 20,
+			Scopes: map[string][]string{"narrow": {"app"}, "wide": {config.AllDatabases}},
+			Caller: func(*mcp.CallToolRequest) string { return caller },
+		}).Register(server)
+		st, ct := mcp.NewInMemoryTransports()
+		if _, err := server.Connect(ctx, st, nil); err != nil {
+			t.Fatal(err)
+		}
+		cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(ctx, ct, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cs.Close() })
+		return cs
+	}
+	names := func(out ListOutput) []string {
+		var n []string
+		for _, d := range out.Databases {
+			n = append(n, d.Name)
+		}
+		return n
+	}
+
+	wide := connect("wide")
+	if out, _ := call[ListOutput](t, wide, "list_databases", nil); strings.Join(names(out), ",") != "app,secret" {
+		t.Errorf("wide sees %v", names(out))
+	}
+	if _, res := call[QueryOutput](t, wide, "query", map[string]any{"db": "secret", "sql": "SELECT 1"}); res.IsError {
+		t.Errorf("wide query: %+v", res.Content)
+	}
+
+	narrow := connect("narrow")
+	if out, _ := call[ListOutput](t, narrow, "list_databases", nil); strings.Join(names(out), ",") != "app" {
+		t.Errorf("narrow sees %v", names(out))
+	}
+	for tool, args := range map[string]map[string]any{
+		"query":    {"db": "secret", "sql": "SELECT 1"},
+		"describe": {"db": "secret"},
+	} {
+		_, res := call[QueryOutput](t, narrow, tool, args)
+		if code := errorCode(res); code != CodeUnknownDatabase {
+			t.Errorf("%s secret: code %q", tool, code)
+		}
+		if text := res.Content[0].(*mcp.TextContent).Text; strings.Contains(strings.TrimPrefix(text, `unknown database "secret"`), "secret") {
+			t.Errorf("%s names the hidden database: %s", tool, text)
+		}
+	}
+
+	unknown := connect("stranger")
+	if out, _ := call[ListOutput](t, unknown, "list_databases", nil); len(out.Databases) != 0 {
+		t.Errorf("unlisted caller sees %v", names(out))
+	}
+}

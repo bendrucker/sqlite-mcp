@@ -8,11 +8,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"syscall"
@@ -22,6 +24,7 @@ import (
 
 	"github.com/bendrucker/sqlite-mcp/internal/catalog"
 	"github.com/bendrucker/sqlite-mcp/internal/config"
+	"github.com/bendrucker/sqlite-mcp/internal/launchd"
 	"github.com/bendrucker/sqlite-mcp/internal/pack"
 	"github.com/bendrucker/sqlite-mcp/internal/packcheck"
 	"github.com/bendrucker/sqlite-mcp/internal/peercheck"
@@ -39,13 +42,15 @@ func main() {
 
 func run() error {
 	configPath := flag.String("config", "~/.config/sqlite-mcp/config.toml", "configuration file")
-	allowSameUser := flag.Bool("allow-same-user", false, "on macOS, accept any process running as this user instead of checking peer_requirement (unsafe once the server holds privacy grants)")
+	allowSameUser := flag.Bool("allow-same-user", false, "on macOS, allow a caller without a requirement, which accepts any process running as this user (unsafe once the server holds privacy grants)")
 	flag.Usage = func() {
-		fmt.Fprintf(flag.CommandLine.Output(), "usage: sqlite-mcp [flags] [serve|check]\n       sqlite-mcp check-pack [-db path] dir\n\n"+
-			"  serve       listen on the configured socket (default)\n"+
-			"  check       snapshot every database, print their status and exit\n"+
-			"  check-pack  apply the view pack in dir to its testdata fixture, or to the\n"+
-			"              database at -db, and check that requires covers every read\n\n")
+		fmt.Fprintf(flag.CommandLine.Output(), "usage: sqlite-mcp [flags] [serve|check|launchd-plist]\n       sqlite-mcp check-pack [-db path] dir\n\n"+
+			"  serve          listen on the socket launchd passes, or the configured socket (default)\n"+
+			"  check          snapshot every database, print their status and exit\n"+
+			"  launchd-plist  print the launchd agent for this binary and config, creating\n"+
+			"                 the socket's directory and removing a stale socket for launchd\n"+
+			"  check-pack     apply the view pack in dir to its testdata fixture, or to the\n"+
+			"                 database at -db, and check that requires covers every read\n\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -54,12 +59,19 @@ func run() error {
 		return checkPack(flag.Args()[1:])
 	}
 
-	cfg, err := config.Load(config.ExpandHome(*configPath))
+	cfgPath, err := filepath.Abs(config.ExpandHome(*configPath))
+	if err != nil {
+		return err
+	}
+	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
 	if err := sandbox.SetHeapLimit(cfg.HeapLimit); err != nil {
 		return err
+	}
+	if flag.Arg(0) == "launchd-plist" {
+		return launchdPlist(os.Stdout, cfg, cfgPath, *allowSameUser)
 	}
 	cat := catalog.New(cfg.Databases)
 	defer cat.Close()
@@ -68,7 +80,9 @@ func run() error {
 	case "check":
 		return check(cat)
 	case "", "serve":
-		return serve(cfg, cat, *allowSameUser)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return serve(ctx, cfg, cat, *allowSameUser)
 	default:
 		flag.Usage()
 		return fmt.Errorf("unknown command %q", cmd)
@@ -124,10 +138,11 @@ func checkPack(args []string) error {
 	return nil
 }
 
-func serve(cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
+// serve answers on the socket until ctx is done.
+func serve(ctx context.Context, cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
-	check, err := peerCheck(cfg.PeerRequirement, allowSameUser)
+	check, err := peerCheck(cfg.Callers, allowSameUser)
 	if err != nil {
 		return err
 	}
@@ -137,9 +152,6 @@ func serve(cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 		return fmt.Errorf("query log: %w", err)
 	}
 	defer qlog.Close()
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	for _, s := range cat.RefreshAll(ctx) {
 		attrs := []any{"db", s.Name, "path", s.Path}
@@ -165,6 +177,7 @@ func serve(cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 		Timeout:  cfg.QueryTimeout.Duration,
 		MaxRows:  cfg.MaxRows,
 		MaxBytes: cfg.MaxBytes,
+		Scopes:   cfg.Scopes(),
 	}).Register(server)
 
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
@@ -175,13 +188,13 @@ func serve(cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 		Logger:                logger,
 	})
 
-	ln, err := peercheck.Listen(cfg.Socket, check, func(err error) {
+	ln, activated, err := listen(cfg.Socket, check, func(err error) {
 		logger.Warn("rejected connection", "error", err)
 	})
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	defer os.Remove(cfg.Socket)
+	ln.RejectReply = []byte(forbidden)
 
 	srv := &http.Server{
 		Handler:           withPeer(handler),
@@ -196,27 +209,104 @@ func serve(cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 		srv.Shutdown(shutdown)
 	}()
 
-	logger.Info("listening", "socket", cfg.Socket, "peer_requirement", cfg.PeerRequirement, "version", version())
+	callers := make([]string, len(cfg.Callers))
+	for i, c := range cfg.Callers {
+		callers[i] = c.Name
+	}
+	logger.Info("listening", "socket", cfg.Socket, "launchd", activated, "callers", callers, "version", version())
 	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
 }
 
-// peerCheck picks how connecting processes are checked. On macOS any process
-// running as this user could otherwise use the server's privacy grants, so it
-// needs a code requirement unless the caller opts out knowingly.
-func peerCheck(requirement string, allowSameUser bool) (peercheck.Check, error) {
+// listen takes the socket launchd opened for the agent, or opens the
+// configured one when the server wasn't started that way. Closing the
+// listener removes a socket it opened and leaves launchd's in place.
+func listen(path string, check peercheck.Check, onReject func(error)) (ln *peercheck.Listener, activated bool, err error) {
+	ul, err := launchd.Listener()
 	switch {
-	case requirement != "" && allowSameUser:
-		return nil, errors.New("peer_requirement and -allow-same-user cannot be used together")
-	case requirement != "":
-		return peercheck.CodeRequirement(requirement)
-	case runtime.GOOS == "darwin" && !allowSameUser:
-		return nil, errors.New("on macOS, set peer_requirement to the code requirement of the client that connects (such as Tailgate's), or pass -allow-same-user to accept any process running as you")
+	case err == nil:
+		ln, err = peercheck.Adopt(path, ul, check, onReject)
+		if err != nil {
+			ul.Close()
+		}
+		return ln, true, err
+	case errors.Is(err, launchd.ErrNotActivated):
+		ln, err = peercheck.Listen(path, check, onReject)
+		return ln, false, err
 	default:
-		return peercheck.SameUser, nil
+		return nil, false, err
 	}
+}
+
+const label = "com.bendrucker.sqlite-mcp"
+
+// launchdPlist writes the agent that runs this binary with this config.
+// launchd creates the socket but not its directory, and won't bind over a
+// socket the server left from running on its own, so it prepares both.
+func launchdPlist(w io.Writer, cfg *config.Config, cfgPath string, allowSameUser bool) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if exe, err = filepath.EvalSymlinks(exe); err != nil {
+		return err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	if err := peercheck.PrepareDir(filepath.Dir(cfg.Socket)); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(cfg.Socket); err == nil && fi.Mode()&os.ModeSocket != 0 {
+		if err := os.Remove(cfg.Socket); err != nil {
+			return err
+		}
+	}
+	args := []string{"-config", cfgPath}
+	if allowSameUser {
+		args = append(args, "-allow-same-user")
+	}
+	_, err = w.Write(launchd.Agent{
+		Label:   label,
+		Program: exe,
+		Args:    append(args, "serve"),
+		Socket:  cfg.Socket,
+		Log:     filepath.Join(home, "Library", "Logs", "sqlite-mcp.log"),
+	}.Plist())
+	return err
+}
+
+// forbidden answers a rejected peer, so its client can tell a refusal from a
+// crash. It doesn't say which identity the server saw; the log does.
+var forbidden = func() string {
+	body := "this peer is not allowed\n"
+	return fmt.Sprintf("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+}()
+
+// peerCheck matches each connecting process to the first caller whose
+// requirement it satisfies. On macOS any process running as this user could
+// otherwise use the server's privacy grants, so a caller without a
+// requirement needs -allow-same-user.
+func peerCheck(callers []config.Caller, allowSameUser bool) (peercheck.Check, error) {
+	rules := make([]peercheck.Rule, 0, len(callers))
+	for _, c := range callers {
+		if c.Requirement == "" {
+			if runtime.GOOS == "darwin" && !allowSameUser {
+				return nil, fmt.Errorf("caller %q has no requirement; on macOS set it to the code requirement of the client that connects (such as Tailgate's), or pass -allow-same-user to accept any process running as you", c.Name)
+			}
+			rules = append(rules, peercheck.Rule{Name: c.Name, Check: peercheck.SameUser})
+			continue
+		}
+		check, err := peercheck.CodeRequirement(c.Requirement)
+		if err != nil {
+			return nil, fmt.Errorf("caller %q: %w", c.Name, err)
+		}
+		rules = append(rules, peercheck.Rule{Name: c.Name, Check: check})
+	}
+	return peercheck.FirstMatch(rules...), nil
 }
 
 // withPeer passes the verified peer to tool handlers as a header, replacing
@@ -224,8 +314,10 @@ func peerCheck(requirement string, allowSameUser bool) (peercheck.Check, error) 
 func withPeer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del(tools.PeerHeader)
+		r.Header.Del(tools.CallerHeader)
 		if p, ok := peercheck.FromContext(r.Context()); ok {
 			r.Header.Set(tools.PeerHeader, p.String())
+			r.Header.Set(tools.CallerHeader, p.Caller)
 		}
 		next.ServeHTTP(w, r)
 	})

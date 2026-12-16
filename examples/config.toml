@@ -8,9 +8,18 @@ max_bytes = 262144
 # SQLite's memory cap across every snapshot and materialized view, in bytes.
 heap_limit = 1073741824
 
-# macOS: the code requirement a connecting process must satisfy. Print a
-# client's designated requirement with: codesign -d -r- /path/to/tailgate
-# peer_requirement = 'identifier "com.example.tailgate" and certificate leaf = H"<sha1 of its signing cert>"'
+# Clients allowed to connect, checked in order; the first whose requirement a
+# peer satisfies names it. requirement is a macOS code requirement; print a
+# client's with: codesign -d -r- /path/to/tailgate
+[[callers]]
+name = "tailgate"
+requirement = 'identifier "com.example.tailgate" and certificate leaf = H"<sha1 of its signing cert>"'
+databases = ["*"]
+
+# [[callers]]
+# name = "things_mcp"
+# requirement = 'identifier "com.example.things-mcp" and certificate leaf = H"<sha1>"'
+# databases = ["things"]
 
 [[databases]]
 name = "mystuff"
