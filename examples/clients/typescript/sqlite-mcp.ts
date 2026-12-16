@@ -2,8 +2,15 @@
 // server's Unix socket, with typed results and errors on top. Copy it into a
 // project; it is not a published package.
 //
-//   await using db = await connect();
-//   const res = await db.query("things", "SELECT uuid, title FROM TMTask LIMIT 10");
+//   const db = await connect();
+//   try {
+//     const res = await db.query("things", "SELECT uuid, title FROM TMTask LIMIT 10");
+//   } finally {
+//     await db.close(); // or `await using db = ...` on Node 24+ and Bun
+//   }
+//
+// Calls take an AbortSignal. An abort rejects with the SDK's SdkError, not a
+// DOMException named AbortError.
 //
 // The server checks the calling process's code signature, and a script is
 // checked as its runtime, so compile it (`bun build --compile`) and sign it
@@ -15,10 +22,15 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { Agent, fetch as undiciFetch } from "undici";
 
+// The sessionless revision the server speaks. Pinning skips the SDK's legacy
+// initialize handshake, which the server doesn't need.
 const PROTOCOL_VERSION = "2026-07-28";
 const ERROR_META = "com.bendrucker.sqlite-mcp/error";
 
-/** A value in a row. Integers beyond Number.MAX_SAFE_INTEGER are bigint. */
+/**
+ * A value in a row. Integers beyond Number.MAX_SAFE_INTEGER are bigint, so one
+ * column can mix number and bigint, and JSON.stringify throws on a bigint.
+ */
 export type Value = string | number | bigint | boolean | null | { blob_bytes: number; content_type: string };
 
 export interface Database {
@@ -40,6 +52,39 @@ export interface Result {
   truncated_reason?: string;
   snapshot_age_seconds: number;
   snapshot_error?: string;
+}
+
+export interface CallOptions {
+  signal?: AbortSignal;
+}
+
+export interface Column {
+  name: string;
+  type?: string;
+  not_null?: boolean;
+  default?: string;
+  primary_key?: number;
+}
+
+export interface DbObject {
+  type: string;
+  name: string;
+  sql?: string;
+  rows?: number;
+}
+
+export interface Table extends DbObject {
+  columns: Column[];
+  indexes?: { name: string; unique?: boolean; columns: string[] }[];
+  foreign_keys?: { from: string; table: string; to?: string }[];
+}
+
+/** The result of describe. The server may add fields. */
+export interface Description {
+  db: string;
+  notes?: string;
+  objects?: DbObject[];
+  table?: Table;
 }
 
 /** Codes are only added, never repurposed; treat an unknown one like "internal". */
@@ -106,6 +151,7 @@ export async function connect(socket = defaultSocket()): Promise<SqliteMcp> {
 export class SqliteMcp implements AsyncDisposable {
   readonly #client: Client;
   readonly #closeSocket: () => Promise<void>;
+  #closed?: Promise<void>;
 
   constructor(client: Client, closeSocket: () => Promise<void>) {
     this.#client = client;
@@ -113,27 +159,32 @@ export class SqliteMcp implements AsyncDisposable {
   }
 
   /** The databases this caller can use. */
-  async listDatabases(signal?: AbortSignal): Promise<Database[]> {
-    return ((await this.#call("list_databases", {}, signal)) as { databases: Database[] }).databases;
+  async listDatabases(opts: CallOptions = {}): Promise<Database[]> {
+    return ((await this.#call("list_databases", {}, opts.signal)) as { databases: Database[] }).databases;
   }
 
   /** A database's objects, or one table's columns, indexes and keys. */
-  async describe(db: string, table?: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
-    return (await this.#call("describe", table ? { db, table } : { db }, signal)) as Record<string, unknown>;
+  async describe(db: string, opts: CallOptions & { table?: string } = {}): Promise<Description> {
+    const args = opts.table ? { db, table: opts.table } : { db };
+    return (await this.#call("describe", args, opts.signal)) as Description;
   }
 
   /** Runs one read-only statement against a snapshot of db. */
-  async query(db: string, sql: string, opts: { maxRows?: number; signal?: AbortSignal } = {}): Promise<Result> {
+  async query(db: string, sql: string, opts: CallOptions & { maxRows?: number } = {}): Promise<Result> {
     const args = opts.maxRows === undefined ? { db, sql } : { db, sql, max_rows: opts.maxRows };
     return (await this.#call("query", args, opts.signal)) as Result;
   }
 
-  async close(): Promise<void> {
-    try {
-      await this.#client.close();
-    } finally {
-      await this.#closeSocket();
-    }
+  /** Ends the session. Safe to call more than once. */
+  close(): Promise<void> {
+    this.#closed ??= (async () => {
+      try {
+        await this.#client.close();
+      } finally {
+        await this.#closeSocket();
+      }
+    })();
+    return this.#closed;
   }
 
   [Symbol.asyncDispose](): Promise<void> {
@@ -148,12 +199,14 @@ export class SqliteMcp implements AsyncDisposable {
       throw new SqliteMcpError(meta?.code ?? "internal", text);
     }
     // structuredContent went through JSON.parse; the text keeps 64-bit integers.
-    return parse(text, null, (n) => (isInteger(n) && !isSafeNumber(n) ? BigInt(n) : Number(n)));
+    if (text) return parse(text, null, (n) => (isInteger(n) && !isSafeNumber(n) ? BigInt(n) : Number(n)));
+    if (res.structuredContent) return res.structuredContent;
+    throw new Error(`${name} returned no content`);
   }
 }
 
 function socketFetch(socket: string): { fetch: FetchLike; close: () => Promise<void> } {
-  if (typeof Bun !== "undefined") {
+  if (process.versions.bun) {
     // Bun's fetch dials a socket itself.
     const bunInit = (init?: RequestInit) => ({ ...init, unix: socket }) as RequestInit;
     return { fetch: (url, init) => fetch(url, bunInit(init)), close: async () => {} };
@@ -177,5 +230,3 @@ function connectError(socket: string, err: unknown): unknown {
   }
   return err;
 }
-
-declare const Bun: unknown;

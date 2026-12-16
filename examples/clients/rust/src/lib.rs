@@ -12,7 +12,8 @@
 //!     title: String,
 //! }
 //!
-//! let db = Client::connect(Client::default_socket()).await?;
+//! let socket = Client::default_socket().expect("HOME is set");
+//! let db = Client::connect(socket).await?;
 //! let res = db.query("things", "SELECT uuid, title FROM TMTask LIMIT 10", None).await?;
 //! let tasks: Vec<Task> = res.scan()?;
 //! db.close().await;
@@ -23,7 +24,11 @@
 //! The server identifies the calling process by its code signature, so a
 //! program using this needs its own `[[callers]]` entry.
 
-use std::{io, path::Path, sync::Arc};
+use std::{
+    fmt, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use rmcp::{
     RoleClient,
@@ -37,27 +42,39 @@ use rmcp::{
         streamable_http_client::{StreamableHttpClientTransportConfig, StreamableHttpError},
     },
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{
+    Deserialize,
+    de::{DeserializeOwned, value::MapDeserializer},
+};
 use serde_json::{Map, Value};
 
 const ERROR_META: &str = "com.bendrucker.sqlite-mcp/error";
 
 /// Why a call failed.
+///
+/// Each variant that wraps another error exposes it through
+/// [`std::error::Error::source`], so the whole chain is kept.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum Error {
+    /// The socket path is empty, not UTF-8, or starts with `@` (which rmcp
+    /// would treat as a Linux abstract socket).
+    #[error("invalid socket path {0:?}")]
+    InvalidSocketPath(PathBuf),
     /// Nothing is listening on the socket.
     #[error("nothing is listening on the socket")]
-    NotRunning(#[source] io::Error),
+    NotRunning(#[source] Box<ClientInitializeError>),
     /// The server matched this process to no caller.
     #[error("the server does not recognize this process as a caller")]
-    NotAuthorized,
+    NotAuthorized(#[source] Box<ClientInitializeError>),
+    /// Opening the session failed for another reason.
+    #[error("connecting: {0}")]
+    Connect(#[source] Box<ClientInitializeError>),
     /// The tool ran and failed.
     #[error("{code}: {message}")]
     Tool { code: Code, message: String },
-    /// The connection or protocol failed.
+    /// A request failed in transit, or the session is closed.
     #[error(transparent)]
-    Transport(Box<dyn std::error::Error + Send + Sync>),
+    Service(#[from] ServiceError),
     /// The result did not have the expected shape.
     #[error("decoding the result: {0}")]
     Decode(#[from] serde_json::Error),
@@ -66,7 +83,6 @@ pub enum Error {
 /// A tool error code. Codes are only added, never repurposed; treat
 /// [`Code::Other`] like [`Code::Internal`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Code {
     UnknownDatabase,
     UnknownTable,
@@ -109,15 +125,14 @@ impl Code {
     }
 }
 
-impl std::fmt::Display for Code {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Code {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }
 
 /// One entry from [`Client::list_databases`].
 #[derive(Debug, Clone, Deserialize)]
-#[non_exhaustive]
 pub struct Database {
     pub name: String,
     pub path: String,
@@ -129,9 +144,68 @@ pub struct Database {
     pub notes_summary: Option<String>,
 }
 
-/// The result of [`Client::query`].
+/// The result of [`Client::describe`].
 #[derive(Debug, Clone, Deserialize)]
-#[non_exhaustive]
+pub struct Description {
+    pub db: String,
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub objects: Vec<Object>,
+    pub table: Option<Table>,
+}
+
+/// A table, view or index.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Object {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub name: String,
+    pub sql: Option<String>,
+    pub rows: Option<i64>,
+}
+
+/// One table or view in detail.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Table {
+    #[serde(flatten)]
+    pub object: Object,
+    pub columns: Vec<Column>,
+    #[serde(default)]
+    pub indexes: Vec<Index>,
+    #[serde(default)]
+    pub foreign_keys: Vec<ForeignKey>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Column {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub not_null: bool,
+    pub default: Option<String>,
+    #[serde(default)]
+    pub primary_key: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Index {
+    pub name: String,
+    #[serde(default)]
+    pub unique: bool,
+    pub columns: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ForeignKey {
+    pub from: String,
+    pub table: String,
+    pub to: Option<String>,
+}
+
+/// The result of [`Client::query`]. Integers stay exact as `i64` or `u64`
+/// inside each [`Value`].
+#[derive(Debug, Clone, Deserialize)]
 pub struct QueryResult {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Value>>,
@@ -150,40 +224,50 @@ impl QueryResult {
     pub fn scan<T: DeserializeOwned>(&self) -> Result<Vec<T>, serde_json::Error> {
         self.rows
             .iter()
-            .map(|row| {
-                let obj: Map<String, Value> = self
-                    .columns
-                    .iter()
-                    .cloned()
-                    .zip(row.iter().cloned())
-                    .collect();
-                serde_json::from_value(Value::Object(obj))
+            .enumerate()
+            .map(|(i, row)| {
+                if row.len() != self.columns.len() {
+                    return Err(serde::de::Error::custom(format_args!(
+                        "row {i} has {} values for {} columns",
+                        row.len(),
+                        self.columns.len()
+                    )));
+                }
+                // Borrows each name and value instead of building a map.
+                let pairs = self.columns.iter().map(String::as_str).zip(row);
+                T::deserialize(MapDeserializer::new(pairs))
             })
             .collect()
     }
 }
 
-/// A session with one server. Clone it to share; calls may run concurrently.
+/// A session with one server. Clones share the session, and calls may run
+/// concurrently. The session ends when the last clone is dropped or closed.
 #[derive(Clone)]
 pub struct Client {
     service: Arc<RunningService<RoleClient, ClientConfig>>,
 }
 
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client").finish_non_exhaustive()
+    }
+}
+
 impl Client {
-    /// The socket path in the example configuration.
-    pub fn default_socket() -> std::path::PathBuf {
-        let home = std::env::var_os("HOME").unwrap_or_default();
-        Path::new(&home).join(".local/state/sqlite-mcp/sqlite-mcp.sock")
+    /// The socket path in the example configuration, if there is a home
+    /// directory.
+    pub fn default_socket() -> Option<PathBuf> {
+        Some(std::env::home_dir()?.join(".local/state/sqlite-mcp/sqlite-mcp.sock"))
     }
 
     /// Opens a session with the server listening at `socket`.
     pub async fn connect(socket: impl AsRef<Path>) -> Result<Self, Error> {
-        let socket = socket.as_ref().to_str().ok_or_else(|| {
-            Error::NotRunning(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "socket path is not UTF-8",
-            ))
-        })?;
+        let path = socket.as_ref();
+        let socket = path
+            .to_str()
+            .filter(|s| !s.is_empty() && !s.starts_with('@'))
+            .ok_or_else(|| Error::InvalidSocketPath(path.to_owned()))?;
         // The host is ignored; every request goes to the socket.
         let config = StreamableHttpClientTransportConfig::with_uri("http://sqlite-mcp/mcp");
         let transport = StreamableHttpClientTransport::from_unix_socket_with_config(socket, config);
@@ -203,9 +287,13 @@ impl Client {
         })
     }
 
-    /// Ends the session. Other clones stop working.
+    /// Drops this handle. If it was the last one, ends the session and waits
+    /// for its background task to stop; otherwise the other clones keep
+    /// working.
     pub async fn close(self) {
-        self.service.cancellation_token().cancel();
+        if let Some(mut service) = Arc::into_inner(self.service) {
+            let _ = service.close().await;
+        }
     }
 
     /// The databases this caller can use.
@@ -219,7 +307,7 @@ impl Client {
     }
 
     /// A database's objects, or one table's columns, indexes and keys.
-    pub async fn describe(&self, db: &str, table: Option<&str>) -> Result<Value, Error> {
+    pub async fn describe(&self, db: &str, table: Option<&str>) -> Result<Description, Error> {
         let mut args = Map::from_iter([("db".into(), db.into())]);
         if let Some(table) = table {
             args.insert("table".into(), table.into());
@@ -227,7 +315,8 @@ impl Client {
         self.call("describe", args).await
     }
 
-    /// Runs one read-only statement against a snapshot of `db`.
+    /// Runs one read-only statement against a snapshot of `db`, stopping
+    /// after `max_rows` rows if given.
     pub async fn query(
         &self,
         db: &str,
@@ -249,8 +338,7 @@ impl Client {
         let res = self
             .service
             .call_tool(CallToolRequestParams::new(name).with_arguments(args))
-            .await
-            .map_err(|e: ServiceError| Error::Transport(Box::new(e)))?;
+            .await?;
         if res.is_error == Some(true) {
             let code = res
                 .meta
@@ -267,37 +355,33 @@ impl Client {
                 .collect();
             return Err(Error::Tool { code, message });
         }
-        let value = res.structured_content.ok_or_else(|| {
-            Error::Decode(serde::de::Error::custom(
-                "the result has no structured content",
-            ))
-        })?;
-        Ok(serde_json::from_value(value)?)
+        Ok(res.into_typed()?)
     }
 }
 
 fn connect_error(err: ClientInitializeError) -> Error {
-    let ClientInitializeError::TransportError { error, .. } = &err else {
-        return Error::Transport(Box::new(err));
+    let inner = match &err {
+        ClientInitializeError::TransportError { error, .. } => error
+            .error
+            .downcast_ref::<StreamableHttpError<UnixSocketError>>(),
+        _ => None,
     };
-    match error
-        .error
-        .downcast_ref::<StreamableHttpError<UnixSocketError>>()
-    {
+    match inner {
         Some(StreamableHttpError::Client(UnixSocketError::Io(io)))
             if matches!(
                 io.kind(),
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             ) =>
         {
-            Error::NotRunning(io::Error::new(io.kind(), io.to_string()))
+            Error::NotRunning(Box::new(err))
         }
-        // rmcp's Unix socket client reports a status only in this message.
+        // rmcp's Unix socket client reports this status only in its message.
+        // `rmcp = "~3.15"` and the not_authorized test guard against a change.
         Some(StreamableHttpError::UnexpectedServerResponse(msg))
             if msg.starts_with("HTTP 403 ") =>
         {
-            Error::NotAuthorized
+            Error::NotAuthorized(Box::new(err))
         }
-        _ => Error::Transport(Box::new(err)),
+        _ => Error::Connect(Box::new(err)),
     }
 }

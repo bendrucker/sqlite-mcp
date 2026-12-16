@@ -69,4 +69,4 @@ jobs:
       - name: TypeScript on Bun
         run: sh examples/clients/conformance.sh sh -c 'cd examples/clients/typescript && bun test'
       - name: Rust
-        run: sh examples/clients/conformance.sh sh -c 'cd examples/clients/rust && cargo test'
+        run: sh examples/clients/conformance.sh sh -c 'cd examples/clients/rust && cargo test -- --include-ignored'

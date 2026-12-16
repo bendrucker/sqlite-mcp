@@ -45,6 +45,11 @@ class Conformance(unittest.IsolatedAsyncioTestCase):
         desc = await self.db.describe("app", "item")
         self.assertEqual([c["name"] for c in desc["table"]["columns"]][:2], ["id", "name"])
 
+    async def test_timeout(self):
+        async with sqlite_mcp.Client(SOCKET, timeout=0.2) as db:
+            with self.assertRaises(TimeoutError):
+                await db.query("app", "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c")
+
     async def test_error_codes(self):
         cases = [
             ("hidden", "SELECT 1", "unknown_database"),
@@ -53,18 +58,18 @@ class Conformance(unittest.IsolatedAsyncioTestCase):
         ]
         for db, sql, code in cases:
             with self.subTest(sql=sql):
-                with self.assertRaises(sqlite_mcp.Error) as cm:
+                with self.assertRaises(sqlite_mcp.ToolError) as cm:
                     await self.db.query(db, sql)
                 self.assertEqual(cm.exception.code, code)
-        with self.assertRaises(sqlite_mcp.Error) as cm:
+        with self.assertRaises(sqlite_mcp.ToolError) as cm:
             await self.db.describe("app", "nope")
-        self.assertEqual(cm.exception.code, "unknown_table")
+        self.assertIs(cm.exception.code, sqlite_mcp.Code.UNKNOWN_TABLE)
 
 
 class Connect(unittest.IsolatedAsyncioTestCase):
     async def test_not_running(self):
         with tempfile.TemporaryDirectory() as d:
-            with self.assertRaises(sqlite_mcp.NotRunning):
+            with self.assertRaises(sqlite_mcp.NotRunningError):
                 async with sqlite_mcp.Client(os.path.join(d, "missing.sock")):
                     pass
 
@@ -78,7 +83,7 @@ class Connect(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory(dir="/tmp") as d:
             path = os.path.join(d, "s.sock")
             async with await asyncio.start_unix_server(forbidden, path):
-                with self.assertRaises(sqlite_mcp.NotAuthorized):
+                with self.assertRaises(sqlite_mcp.NotAuthorizedError):
                     async with sqlite_mcp.Client(path):
                         pass
 

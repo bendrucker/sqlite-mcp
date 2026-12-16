@@ -1,2 +1,2 @@
 fastmcp>=4.2,<5
-httpx2
+httpx2>=2.18,<3

@@ -18,16 +18,32 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, fields
+from enum import StrEnum
 from types import TracebackType
-from typing import Any, Self
+from typing import Any, NotRequired, Self, TypedDict
 
 import httpx2
 from fastmcp import Client as MCPClient
 from fastmcp.client.transports import StreamableHttpTransport
+from mcp.shared.exceptions import MCPError
+from mcp.types import TextContent
 
 ERROR_META = "com.bendrucker.sqlite-mcp/error"
+# The SDK's JSON-RPC code for a request that hit the client's timeout.
+_REQUEST_TIMEOUT = -32001
 
-__all__ = ["Client", "Database", "Result", "Error", "NotRunning", "NotAuthorized", "default_socket"]
+__all__ = [
+    "Client",
+    "Code",
+    "Database",
+    "Description",
+    "Result",
+    "SqliteMcpError",
+    "NotRunningError",
+    "NotAuthorizedError",
+    "ToolError",
+    "default_socket",
+]
 
 
 def default_socket() -> str:
@@ -35,23 +51,41 @@ def default_socket() -> str:
     return os.path.expanduser("~/.local/state/sqlite-mcp/sqlite-mcp.sock")
 
 
-class NotRunning(Exception):
+class SqliteMcpError(Exception):
+    """Base class for this module's errors."""
+
+
+class NotRunningError(SqliteMcpError):
     """Nothing is listening on the socket."""
 
 
-class NotAuthorized(Exception):
+class NotAuthorizedError(SqliteMcpError):
     """The server matched this process to no caller."""
 
 
-class Error(Exception):
-    """A failed tool call, with a stable code such as "unknown_database".
+class Code(StrEnum):
+    """Stable tool error codes. New ones may be added, so ToolError.code may
+    also be a plain str; treat an unknown one like INTERNAL."""
 
-    New codes may be added; treat an unknown one like "internal".
-    """
+    UNKNOWN_DATABASE = "unknown_database"
+    UNKNOWN_TABLE = "unknown_table"
+    DENIED = "denied"
+    SQL_ERROR = "sql_error"
+    TIMEOUT = "timeout"
+    UNAVAILABLE = "unavailable"
+    INVALID_ARGUMENT = "invalid_argument"
+    INTERNAL = "internal"
+
+
+class ToolError(SqliteMcpError):
+    """A tool call that ran and failed."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(f"{code}: {message}")
-        self.code = code
+        try:
+            self.code: Code | str = Code(code)
+        except ValueError:
+            self.code = code
         self.message = message
 
 
@@ -89,6 +123,46 @@ class Result:
             yield dict(zip(self.columns, row, strict=True))
 
 
+class Column(TypedDict):
+    name: str
+    type: NotRequired[str]
+    not_null: NotRequired[bool]
+    default: NotRequired[str]
+    primary_key: NotRequired[int]
+
+
+class Index(TypedDict):
+    name: str
+    unique: NotRequired[bool]
+    columns: list[str]
+
+
+# "from" is a keyword, so this one uses the functional form.
+ForeignKey = TypedDict("ForeignKey", {"from": str, "table": str, "to": NotRequired[str]})
+
+
+class Object(TypedDict):
+    type: str
+    name: str
+    sql: NotRequired[str]
+    rows: NotRequired[int]
+
+
+class Table(Object):
+    columns: list[Column]
+    indexes: NotRequired[list[Index]]
+    foreign_keys: NotRequired[list[ForeignKey]]
+
+
+class Description(TypedDict):
+    """The JSON describe returns. The server may add keys."""
+
+    db: str
+    notes: NotRequired[str]
+    objects: NotRequired[list[Object]]
+    table: NotRequired[Table]
+
+
 class _Transport(httpx2.AsyncHTTPTransport):
     """Dials the socket and remembers a 403, which FastMCP reports only as a
     generic error."""
@@ -104,29 +178,33 @@ class _Transport(httpx2.AsyncHTTPTransport):
 
 class Client:
     """A session with one server. Use it as an async context manager; calls
-    may run concurrently."""
+    may run concurrently. timeout bounds each call, in seconds."""
 
     def __init__(self, socket: str | None = None, *, timeout: float = 30.0) -> None:
         self.socket = socket or default_socket()
         self._http = _Transport(uds=self.socket)
 
+        # FastMCP passes more keywords (follow_redirects) than its declared
+        # factory type lists, so take them all.
         def factory(**kwargs: Any) -> httpx2.AsyncClient:
-            # Reads wait for the query's own timeout on the server.
-            kwargs.setdefault("timeout", httpx2.Timeout(timeout, read=None))
             return httpx2.AsyncClient(transport=self._http, **kwargs)
 
         # The host is ignored; every request goes to the socket.
-        transport = StreamableHttpTransport("http://sqlite-mcp/mcp", httpx_client_factory=factory)
+        transport = StreamableHttpTransport(
+            "http://sqlite-mcp/mcp",
+            httpx_client_factory=factory,  # type: ignore[arg-type]
+        )
         self._mcp = MCPClient(transport, timeout=timeout)
 
     async def __aenter__(self) -> Self:
+        self._http.forbidden = False
         try:
-            await self._mcp.__aenter__()
+            await self._mcp.__aenter__()  # type: ignore[no-untyped-call]
         except Exception as e:
             if self._http.forbidden:
-                raise NotAuthorized(f"{self.socket}: this process matches no caller") from e
+                raise NotAuthorizedError(f"{self.socket}: this process matches no caller") from e
             if _caused_by(e, (FileNotFoundError, ConnectionRefusedError)):
-                raise NotRunning(f"nothing is listening on {self.socket}") from e
+                raise NotRunningError(f"nothing is listening on {self.socket}") from e
             raise
         return self
 
@@ -136,17 +214,17 @@ class Client:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        await self._mcp.__aexit__(exc_type, exc, tb)
+        await self._mcp.__aexit__(exc_type, exc, tb)  # type: ignore[no-untyped-call]
 
     async def list_databases(self) -> list[Database]:
         """The databases this caller can use."""
         out = await self._call("list_databases", {})
         return [Database.from_json(d) for d in out["databases"]]
 
-    async def describe(self, db: str, table: str | None = None) -> dict[str, Any]:
+    async def describe(self, db: str, table: str | None = None) -> Description:
         """A database's objects, or one table's columns, indexes and keys."""
         args = {"db": db} | ({"table": table} if table else {})
-        return await self._call("describe", args)
+        return await self._call("describe", args)  # type: ignore[return-value]
 
     async def query(self, db: str, sql: str, *, max_rows: int | None = None) -> Result:
         """Run one read-only statement against a snapshot of db."""
@@ -165,12 +243,20 @@ class Client:
         )
 
     async def _call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
-        res = await self._mcp.call_tool(name, args, raise_on_error=False)
+        """Raises TimeoutError when the client's timeout passes first."""
+        try:
+            res = await self._mcp.call_tool(name, args, raise_on_error=False)
+        except MCPError as e:
+            if e.code == _REQUEST_TIMEOUT:
+                raise TimeoutError(f"{name} timed out") from e
+            raise
         if res.is_error:
-            code = ((res.meta or {}).get(ERROR_META) or {}).get("code", "internal")
-            text = " ".join(getattr(c, "text", "") for c in res.content).strip()
-            raise Error(code, text)
-        return res.structured_content or {}
+            code = ((res.meta or {}).get(ERROR_META) or {}).get("code", Code.INTERNAL)
+            text = " ".join(c.text for c in res.content if isinstance(c, TextContent)).strip()
+            raise ToolError(code, text)
+        if res.structured_content is None:
+            raise SqliteMcpError(f"{name} returned no structured content")
+        return res.structured_content
 
 
 def _caused_by(e: BaseException, types: tuple[type[BaseException], ...]) -> bool:

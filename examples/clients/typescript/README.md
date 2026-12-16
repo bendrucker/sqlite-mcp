@@ -1,13 +1,13 @@
 # TypeScript example client
 
 A typed layer over the MCP TypeScript SDK (`@modelcontextprotocol/client`)
-that talks to a local sqlite-mcp server on its Unix socket. Runs on Node 22.18+
+that talks to a local sqlite-mcp server on its Unix socket. Runs on Node 22.19+
 and Bun. It is example code to copy, not a published package.
 
 ```ts
 import { NotAuthorizedError, SqliteMcpError, connect, rowObjects } from "./sqlite-mcp.ts";
 
-const db = await connect(); // or: await using db = await connect(); on Node 24+ and Bun
+const db = await connect(); // or `await using` on Node 24+ and Bun
 try {
   const res = await db.query("things", "SELECT uuid, title FROM TMTask LIMIT 10");
   for (const row of rowObjects(res)) console.log(row.title);

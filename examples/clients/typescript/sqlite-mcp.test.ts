@@ -49,8 +49,8 @@ describe("conformance", { skip: socket ? false : "SQLITE_MCP_SOCKET is not set" 
   });
 
   test("describes a table", async () => {
-    const desc = (await db.describe("app", "item")) as { table: { columns: { name: string }[] } };
-    assert.deepEqual(desc.table.columns.slice(0, 2).map((c) => c.name), ["id", "name"]);
+    const desc = await db.describe("app", { table: "item" });
+    assert.deepEqual(desc.table?.columns.slice(0, 2).map((c) => c.name), ["id", "name"]);
   });
 
   test("returns error codes", async () => {
@@ -62,8 +62,14 @@ describe("conformance", { skip: socket ? false : "SQLITE_MCP_SOCKET is not set" 
     for (const [name, sql, code] of cases) {
       await assert.rejects(db.query(name, sql), (err) => err instanceof SqliteMcpError && err.code === code);
     }
-    await assert.rejects(db.describe("app", "nope"), (err) => err instanceof SqliteMcpError && err.code === "unknown_table");
+    await assert.rejects(db.describe("app", { table: "nope" }), (err) => err instanceof SqliteMcpError && err.code === "unknown_table");
   });
+});
+
+test("close is idempotent", { skip: socket ? false : "SQLITE_MCP_SOCKET is not set" }, async () => {
+  const db = await connect(socket);
+  await db.close();
+  await db.close();
 });
 
 test("not running", async () => {
