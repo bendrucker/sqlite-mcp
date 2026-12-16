@@ -1,0 +1,55 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+#
+# Builds "SQLite MCP.app" and signs it. `make bundle` runs this for the host
+# architecture; CI builds both.
+#
+# macOS grants access to app containers per app bundle, and keys the grant to
+# the bundle's signature. Every build must be signed with the same certificate:
+# a build signed ad hoc under the same bundle ID silently turns the grant off,
+# for the certificate-signed build too. SIGN_IDENTITY names the certificate.
+version: 2
+
+project_name: sqlite-mcp
+
+before:
+  hooks:
+    - >-
+      {{ if and (eq (envOrDefault "SIGN_IDENTITY" "sqlite-mcp dev") "-") (ne (envOrDefault "ALLOW_ADHOC" "") "1") }}
+      sh -c 'echo "refusing to sign ad hoc; it turns off the Files & Folders grant for every build of this bundle ID. Set ALLOW_ADHOC=1 only where no grant exists, such as CI." >&2; exit 1'
+      {{ else }}true{{ end }}
+
+builds:
+  - id: sqlite-mcp
+    main: ./cmd/sqlite-mcp
+    binary: SQLite MCP.app/Contents/MacOS/sqlite-mcp
+    env:
+      # mattn/go-sqlite3 and the Security framework peer check are cgo.
+      - CGO_ENABLED=1
+    # internal/sandbox does not compile without this tag; see the Makefile.
+    tags:
+      - sqlite_omit_load_extension
+    goos:
+      - darwin
+    goarch:
+      - arm64
+      - amd64
+    # GoReleaser's own bundle signing (app_bundles with notarize.macos_native)
+    # is Pro-only and notarizes with a Developer ID. Its OSS signer, quill,
+    # needs a .p12 and signs only the binary, which macOS treats as a damaged
+    # bundle. These hooks sign the bundle with a keychain identity instead.
+    hooks:
+      post:
+        - cp packaging/Info.plist "{{ dir (dir .Path) }}/Info.plist"
+        - plutil -lint "{{ dir (dir .Path) }}/Info.plist"
+        # The hardened runtime stops other processes from injecting code into
+        # the signed binary to borrow its grant.
+        - >-
+          codesign --force --options runtime --identifier com.bendrucker.sqlite-mcp
+          --sign "{{ envOrDefault "SIGN_IDENTITY" "sqlite-mcp dev" }}"
+          "{{ dir (dir (dir .Path)) }}"
+        - codesign --verify --strict "{{ dir (dir (dir .Path)) }}"
+
+# Releases stay off: CI has no certificate to sign with, and an ad hoc bundle
+# would turn off the grant on any Mac that runs it.
+release:
+  disable: true

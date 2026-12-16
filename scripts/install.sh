@@ -3,9 +3,6 @@
 # socket-activated launchd agent.
 set -eu
 
-# internal/sandbox does not compile without this tag; see the Makefile.
-export GOFLAGS=-tags=sqlite_omit_load_extension
-
 label=com.bendrucker.sqlite-mcp
 config=${CONFIG:-$HOME/.config/sqlite-mcp/config.toml}
 dest="$HOME/.local/libexec/SQLite MCP.app"
@@ -17,12 +14,13 @@ if [ ! -f "$config" ]; then
   exit 1
 fi
 
-sh scripts/bundle.sh
+goreleaser build --snapshot --clean --single-target
+app=$(echo dist/sqlite-mcp_darwin_*/"SQLite MCP.app")
 
 launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
 mkdir -p "$(dirname "$dest")" "$(dirname "$plist")" "$(dirname "$log")"
 rm -rf "$dest"
-ditto "bin/SQLite MCP.app" "$dest"
+ditto "$app" "$dest"
 
 # The binary writes the plist, so its socket matches the config. launchd owns
 # the socket from here on and starts the server on the first connection.

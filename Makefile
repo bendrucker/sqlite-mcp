@@ -16,9 +16,10 @@ vet:
 
 check: vet test
 
-# macOS: a signed app bundle, installed as a launchd agent. See the README.
+# macOS: a signed app bundle, installed as a launchd agent. See the README and
+# .goreleaser.yaml.
 bundle:
-	sh scripts/bundle.sh
+	goreleaser build --snapshot --clean --single-target
 
 install:
 	sh scripts/install.sh

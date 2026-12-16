@@ -160,6 +160,9 @@ Create a self-signed code-signing certificate named `sqlite-mcp dev` in the
 login keychain once (Keychain Access > Certificate Assistant > Create a
 Certificate, type Code Signing), or set `SIGN_IDENTITY` to another one.
 
+[GoReleaser](https://goreleaser.com/install/) builds and signs the bundle
+(`brew install goreleaser`); `.goreleaser.yaml` holds the steps.
+
 ```sh
 mkdir -p ~/.config/sqlite-mcp
 cp examples/config.toml ~/.config/sqlite-mcp/config.toml   # then edit
