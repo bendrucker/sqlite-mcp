@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -38,7 +39,7 @@ func TestGoClient(t *testing.T) {
 	cat := catalog.New(cfg.Databases)
 	t.Cleanup(func() { cat.Close() })
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- serve(ctx, cfg, cat, true) }()
 	t.Cleanup(func() {
@@ -50,7 +51,7 @@ func TestGoClient(t *testing.T) {
 
 	var c *sqlitemcp.Client
 	for deadline := time.Now().Add(5 * time.Second); ; {
-		if c, err = sqlitemcp.Connect(context.Background(), cfg.Socket); !errors.Is(err, sqlitemcp.ErrNotRunning) || time.Now().After(deadline) {
+		if c, err = sqlitemcp.Connect(t.Context(), cfg.Socket); !errors.Is(err, sqlitemcp.ErrNotRunning) || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -60,7 +61,7 @@ func TestGoClient(t *testing.T) {
 	}
 	defer c.Close()
 
-	dbs, err := c.ListDatabases(context.Background())
+	dbs, err := c.ListDatabases(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,11 +69,11 @@ func TestGoClient(t *testing.T) {
 		t.Errorf("databases: %+v", dbs)
 	}
 
-	res, err := c.Query(context.Background(), "app", "SELECT id, name FROM item ORDER BY id")
+	res, err := c.Query(t.Context(), "app", "SELECT id, name FROM item ORDER BY id")
 	if err != nil {
 		t.Fatal(err)
 	}
-	big, err := c.Query(context.Background(), "app", "SELECT 9007199254740993 AS n")
+	big, err := c.Query(t.Context(), "app", "SELECT 9007199254740993 AS n")
 	if err != nil || big.Rows[0][0] != json.Number("9007199254740993") {
 		t.Errorf("large integer: %+v, %v", big, err)
 	}
@@ -86,7 +87,7 @@ func TestGoClient(t *testing.T) {
 		t.Errorf("items %+v: %v", items, err)
 	}
 
-	desc, err := c.Describe(context.Background(), "app", "item")
+	desc, err := c.Describe(t.Context(), "app", "item")
 	if err != nil || desc.Table == nil || len(desc.Table.Columns) == 0 {
 		t.Errorf("describe: %+v, %v", desc, err)
 	}
@@ -99,11 +100,28 @@ func TestGoClient(t *testing.T) {
 		{"app", "DELETE FROM item", sqlitemcp.CodeDenied},
 		{"app", "SELEC 1", sqlitemcp.CodeSQLError},
 	} {
-		if _, err := c.Query(context.Background(), tc.db, tc.sql); !sqlitemcp.HasCode(err, tc.code) {
+		if _, err := c.Query(t.Context(), tc.db, tc.sql); !sqlitemcp.HasCode(err, tc.code) {
 			t.Errorf("%s on %s: got %v, want %s", tc.sql, tc.db, err, tc.code)
 		}
 	}
-	if _, err := c.Describe(context.Background(), "app", "nope"); !sqlitemcp.HasCode(err, sqlitemcp.CodeUnknownTable) {
+	if _, err := c.Describe(t.Context(), "app", "nope"); !sqlitemcp.HasCode(err, sqlitemcp.CodeUnknownTable) {
 		t.Errorf("describe nope: %v", err)
+	}
+
+	// Close releases the connection: repeated sessions don't pile up goroutines.
+	before := runtime.NumGoroutine()
+	for range 20 {
+		c, err := sqlitemcp.Connect(t.Context(), cfg.Socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.ListDatabases(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		c.Close()
+	}
+	time.Sleep(100 * time.Millisecond)
+	if after := runtime.NumGoroutine(); after > before+5 {
+		t.Errorf("goroutines grew from %d to %d over 20 sessions", before, after)
 	}
 }

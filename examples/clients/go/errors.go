@@ -32,13 +32,6 @@ type Error struct {
 
 func (e *Error) Error() string { return "sqlite-mcp: " + string(e.Code) + ": " + e.Message }
 
-// Is matches another *Error with the same code, so
-// errors.Is(err, &sqlitemcp.Error{Code: sqlitemcp.CodeTimeout}) works.
-func (e *Error) Is(target error) bool {
-	t, ok := target.(*Error)
-	return ok && t.Code == e.Code
-}
-
 // HasCode reports whether err is an *Error with code.
 func HasCode(err error, code Code) bool {
 	var e *Error

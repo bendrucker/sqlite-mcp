@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -25,27 +26,33 @@ import (
 const errorMeta = "com.bendrucker.sqlite-mcp/error"
 
 // DefaultSocket is the socket path in the example configuration.
-func DefaultSocket() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".local", "state", "sqlite-mcp", "sqlite-mcp.sock")
+func DefaultSocket() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".local", "state", "sqlite-mcp", "sqlite-mcp.sock"), nil
 }
 
 // Client is a session with one server. It is safe for concurrent use.
 type Client struct {
 	session *mcp.ClientSession
+	http    *http.Transport
 }
 
 // Connect opens a session with the server listening at socket.
 func Connect(ctx context.Context, socket string) (*Client, error) {
 	var d net.Dialer
+	ht := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return d.DialContext(ctx, "unix", socket)
+		},
+		IdleConnTimeout: time.Minute,
+	}
 	transport := &mcp.StreamableClientTransport{
 		// The host is ignored; every request goes to the socket.
-		Endpoint: "http://sqlite-mcp/mcp",
-		HTTPClient: &http.Client{Transport: rejectForbidden{&http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return d.DialContext(ctx, "unix", socket)
-			},
-		}}},
+		Endpoint:   "http://sqlite-mcp/mcp",
+		HTTPClient: &http.Client{Transport: rejectForbidden{ht}},
 		// The server sends nothing unprompted.
 		DisableStandaloneSSE: true,
 		MaxRetries:           -1,
@@ -53,9 +60,10 @@ func Connect(ctx context.Context, socket string) (*Client, error) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "sqlite-mcp-go-example", Version: "0"}, nil)
 	session, err := client.Connect(ctx, transport, nil)
 	if err != nil {
+		ht.CloseIdleConnections()
 		return nil, connectError(socket, err)
 	}
-	return &Client{session: session}, nil
+	return &Client{session: session, http: ht}, nil
 }
 
 func connectError(socket string, err error) error {
@@ -66,7 +74,9 @@ func connectError(socket string, err error) error {
 }
 
 // rejectForbidden turns the 403 the server sends a peer it won't serve into
-// ErrNotAuthorized. The SDK reports other statuses only as text.
+// ErrNotAuthorized. A RoundTripper should return a non-2xx response rather
+// than an error, but the SDK reports statuses only as text, so this is the
+// one place the status is still typed.
 type rejectForbidden struct{ http.RoundTripper }
 
 func (t rejectForbidden) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -79,8 +89,12 @@ func (t rejectForbidden) RoundTrip(req *http.Request) (*http.Response, error) {
 	return nil, fmt.Errorf("%w: %s", ErrNotAuthorized, bytes.TrimSpace(body))
 }
 
-// Close ends the session.
-func (c *Client) Close() error { return c.session.Close() }
+// Close ends the session and its connections.
+func (c *Client) Close() error {
+	err := c.session.Close()
+	c.http.CloseIdleConnections()
+	return err
+}
 
 // Database is one entry from ListDatabases.
 type Database struct {
@@ -90,8 +104,9 @@ type Database struct {
 	SnapshotAge float64 `json:"snapshot_age_seconds,omitempty"`
 	// Error is why the last snapshot failed. Queries use the previous
 	// snapshot, if there is one.
-	Error string `json:"error,omitempty"`
-	Notes string `json:"notes_summary,omitempty"`
+	Error           string     `json:"error,omitempty"`
+	Notes           string     `json:"notes_summary,omitempty"`
+	SnapshotTakenAt *time.Time `json:"snapshot_taken_at,omitempty"`
 }
 
 // ListDatabases lists the databases this caller can use.
@@ -121,15 +136,32 @@ type Object struct {
 // Table describes one table or view.
 type Table struct {
 	Object
-	Columns []Column `json:"columns"`
+	Columns     []Column     `json:"columns"`
+	Indexes     []Index      `json:"indexes,omitempty"`
+	ForeignKeys []ForeignKey `json:"foreign_keys,omitempty"`
 }
 
 // Column is one column of a table or view.
 type Column struct {
-	Name       string `json:"name"`
-	Type       string `json:"type,omitempty"`
-	NotNull    bool   `json:"not_null,omitempty"`
-	PrimaryKey int    `json:"primary_key,omitempty"`
+	Name       string  `json:"name"`
+	Type       string  `json:"type,omitempty"`
+	NotNull    bool    `json:"not_null,omitempty"`
+	Default    *string `json:"default,omitempty"`
+	PrimaryKey int     `json:"primary_key,omitempty"`
+}
+
+// Index is one index on a table.
+type Index struct {
+	Name    string   `json:"name"`
+	Unique  bool     `json:"unique,omitempty"`
+	Columns []string `json:"columns"`
+}
+
+// ForeignKey is one column referencing another table.
+type ForeignKey struct {
+	From  string `json:"from"`
+	Table string `json:"table"`
+	To    string `json:"to,omitempty"`
 }
 
 // Describe returns a database's notes and schema, or with table set, that
@@ -187,16 +219,11 @@ func (c *Client) call(ctx context.Context, tool string, args map[string]any, out
 	if res.IsError {
 		return toolError(res)
 	}
-	// The SDK decodes structured content into float64s; the text content
-	// carries the same JSON, which decodes without losing digits.
+	// The SDK keeps numbers in structured content as json.Number, so this
+	// round trip keeps every digit.
 	raw, err := json.Marshal(res.StructuredContent)
 	if err != nil {
 		return err
-	}
-	if len(res.Content) > 0 {
-		if t, ok := res.Content[0].(*mcp.TextContent); ok && json.Valid([]byte(t.Text)) {
-			raw = []byte(t.Text)
-		}
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()

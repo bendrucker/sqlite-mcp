@@ -1,7 +1,6 @@
 package sqlitemcp
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 )
@@ -23,8 +22,7 @@ func Scan[T any](r *Result) ([]T, error) {
 			return nil, err
 		}
 		var v T
-		dec := json.NewDecoder(bytes.NewReader(b))
-		if err := dec.Decode(&v); err != nil {
+		if err := json.Unmarshal(b, &v); err != nil {
 			return nil, fmt.Errorf("row %d: %w", i, err)
 		}
 		out = append(out, v)

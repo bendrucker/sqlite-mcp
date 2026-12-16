@@ -7,7 +7,7 @@ to copy, not a published module.
 ```go
 import sqlitemcp "github.com/bendrucker/sqlite-mcp/examples/clients/go"
 
-c, err := sqlitemcp.Connect(ctx, sqlitemcp.DefaultSocket())
+c, err := sqlitemcp.Connect(ctx, socket) // socket from sqlitemcp.DefaultSocket()
 switch {
 case errors.Is(err, sqlitemcp.ErrNotRunning):    // nothing on the socket
 case errors.Is(err, sqlitemcp.ErrNotAuthorized): // this binary matches no [[callers]] entry

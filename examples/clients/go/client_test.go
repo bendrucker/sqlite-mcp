@@ -1,7 +1,6 @@
 package sqlitemcp
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -13,7 +12,7 @@ import (
 
 func TestConnectErrors(t *testing.T) {
 	t.Run("not running", func(t *testing.T) {
-		if _, err := Connect(context.Background(), filepath.Join(t.TempDir(), "missing.sock")); !errors.Is(err, ErrNotRunning) {
+		if _, err := Connect(t.Context(), filepath.Join(t.TempDir(), "missing.sock")); !errors.Is(err, ErrNotRunning) {
 			t.Errorf("got %v", err)
 		}
 	})
@@ -33,7 +32,7 @@ func TestConnectErrors(t *testing.T) {
 		})}
 		go srv.Serve(ln)
 		t.Cleanup(func() { srv.Close() })
-		if _, err := Connect(context.Background(), path); !errors.Is(err, ErrNotAuthorized) {
+		if _, err := Connect(t.Context(), path); !errors.Is(err, ErrNotAuthorized) {
 			t.Errorf("got %v", err)
 		}
 	})
