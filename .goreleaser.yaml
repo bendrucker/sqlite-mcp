@@ -33,6 +33,10 @@ builds:
     goarch:
       - arm64
       - amd64
+    # GoReleaser's own bundle signing (app_bundles with notarize.macos_native)
+    # is Pro-only and notarizes with a Developer ID. Its OSS signer, quill,
+    # needs a .p12 and signs only the binary, which macOS treats as a damaged
+    # bundle. These hooks sign the bundle with a keychain identity instead.
     hooks:
       post:
         - cp packaging/Info.plist "{{ dir (dir .Path) }}/Info.plist"
