@@ -17,17 +17,23 @@ import (
 
 func open(t *testing.T, views ...sandbox.View) (*sql.Conn, []sandbox.ViewStatus, string) {
 	t.Helper()
+	conn, res, path := setup(t, sandbox.Setup{Views: views})
+	return conn, res.Views, path
+}
+
+func setup(t *testing.T, s sandbox.Setup) (*sql.Conn, sandbox.Result, string) {
+	t.Helper()
 	path := testdb.Create(t)
 	snap, err := snapshot.Take(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { snap.Close() })
-	statuses, err := sandbox.Apply(context.Background(), snap.Conn, views)
+	res, err := sandbox.Apply(context.Background(), snap.Conn, s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return snap.Conn, statuses, path
+	return snap.Conn, res, path
 }
 
 func query(conn *sql.Conn, timeout time.Duration, q string) error {
@@ -144,7 +150,9 @@ func TestAllowed(t *testing.T) {
 		sandbox.View{Name: "broken", SQL: `SELECT missing_column FROM item`},
 		sandbox.View{Name: "uses_disallowed_function", SQL: `SELECT sqlite_compileoption_get(0) AS x`},
 	)
-	want := map[string]bool{"counts": true, "broken": false, "uses_disallowed_function": true}
+	// A view that calls a function outside the allowlist fails when it is
+	// created, not when it is first read.
+	want := map[string]bool{"counts": true, "broken": false, "uses_disallowed_function": false}
 	for _, s := range statuses {
 		if ok := s.Error == ""; ok != want[s.Name] {
 			t.Errorf("view %s: error %q", s.Name, s.Error)
@@ -173,7 +181,6 @@ func TestAllowed(t *testing.T) {
 		}
 	}
 
-	// The view that used a disallowed function was created, but reading it is denied.
 	if err := query(conn, time.Second, "SELECT * FROM uses_disallowed_function"); err == nil {
 		t.Error("view bypassed the function allowlist")
 	}

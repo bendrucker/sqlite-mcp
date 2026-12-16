@@ -6,8 +6,11 @@ import (
 	"github.com/mattn/go-sqlite3"
 )
 
-// sqliteRecursive is SQLITE_RECURSIVE, which go-sqlite3 does not export.
-const sqliteRecursive = 33
+// SQLITE_RECURSIVE and SQLITE_SAVEPOINT, which go-sqlite3 does not export.
+const (
+	sqliteSavepoint = 32
+	sqliteRecursive = 33
+)
 
 // Authorize is the sqlite3_set_authorizer callback. It denies everything it
 // does not recognize as a read.
@@ -77,4 +80,43 @@ func set(names ...string) map[string]bool {
 		m[n] = true
 	}
 	return m
+}
+
+// setupAuthorizer is the authorizer while Apply creates views. It allows what
+// Authorize allows, plus what creating, materializing and rolling back temp
+// objects takes: savepoints, creating or dropping the one temp view or table
+// being set up, and writes to the temp schema's own tables. Its only pragma
+// beyond Authorize's is query_only=ON, so Apply can lock the connection
+// before swapping in Authorize. Nothing in main can be written.
+type setupAuthorizer struct {
+	// object is the temp view or table Apply is creating, if any.
+	object string
+}
+
+func (a *setupAuthorizer) allow(name string) { a.object = name }
+
+func (a *setupAuthorizer) authorize(action int, arg1, arg2, db string) int {
+	if Authorize(action, arg1, arg2, db) == sqlite3.SQLITE_OK {
+		return sqlite3.SQLITE_OK
+	}
+	switch action {
+	case sqliteSavepoint:
+		return sqlite3.SQLITE_OK
+	case sqlite3.SQLITE_CREATE_TEMP_VIEW, sqlite3.SQLITE_CREATE_TEMP_TABLE,
+		sqlite3.SQLITE_DROP_TEMP_VIEW, sqlite3.SQLITE_DROP_TEMP_TABLE:
+		// arg1 is the object's name.
+		if a.object != "" && strings.EqualFold(arg1, a.object) {
+			return sqlite3.SQLITE_OK
+		}
+	case sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE:
+		// arg1 is the table, db its schema.
+		if db == "temp" {
+			return sqlite3.SQLITE_OK
+		}
+	case sqlite3.SQLITE_PRAGMA:
+		if strings.EqualFold(arg1, "query_only") && strings.EqualFold(arg2, "ON") {
+			return sqlite3.SQLITE_OK
+		}
+	}
+	return sqlite3.SQLITE_DENY
 }

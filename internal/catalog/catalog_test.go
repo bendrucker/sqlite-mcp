@@ -88,6 +88,40 @@ func TestRefreshInterval(t *testing.T) {
 	}
 }
 
+func TestRefreshDeadline(t *testing.T) {
+	path := testdb.Create(t)
+	c := New([]config.Database{dbConfig(path, 0)})
+	defer c.Close()
+	d, _ := c.Get("app")
+
+	// A caller that has already given up doesn't cancel the refresh it
+	// triggered, so the next caller finds the snapshot ready.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	called := false
+	if err := d.Use(ctx, func(*sql.Conn, Status) error { called = true; return nil }); err != nil || !called {
+		t.Fatalf("use with a canceled context: %v, called %v", err, called)
+	}
+
+	// A refresh past its own deadline fails, and the previous snapshot serves.
+	src, _ := sql.Open("sqlite3", path)
+	defer src.Close()
+	if _, err := src.Exec("INSERT INTO item (name) VALUES ('Chain 12s')"); err != nil {
+		t.Fatal(err)
+	}
+	d.refreshTimeout = time.Nanosecond
+	var st Status
+	if err := d.Use(context.Background(), func(_ *sql.Conn, s Status) error { st = s; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(st.Error, "refresh timed out") {
+		t.Errorf("status: %+v", st)
+	}
+	if n := count(t, d); n != 2 {
+		t.Errorf("count %d, want the previous snapshot's 2", n)
+	}
+}
+
 func TestKeepsLastGoodSnapshot(t *testing.T) {
 	path := testdb.Create(t)
 	c := New([]config.Database{dbConfig(path, 0)})

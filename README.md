@@ -18,10 +18,11 @@ Disk Access.
 
 ## Tools
 
-- `list_databases`: each database's path, snapshot age, refresh errors, views
-  and a one-line summary of its notes.
+- `list_databases`: each database's path, snapshot age, refresh errors, view
+  pack, config views and a one-line summary of its notes.
 - `describe(db, table?)`: notes, tables, views and indexes with their SQL and
-  row counts; with `table`, its columns, indexes and foreign keys.
+  row counts, and where each view came from; with `table`, its columns,
+  indexes and foreign keys.
 - `query(db, sql, max_rows?)`: rows from a SELECT. Results stop at `max_rows`
   or about `max_bytes`, whichever comes first, and say so. Blobs come back as
   their size and detected type.
@@ -66,13 +67,17 @@ when the source or its WAL has changed and the database's `refresh` interval
 has passed. If a refresh fails, the last good snapshot keeps serving and its
 status says why.
 
-Each snapshot connection is then locked down, in order:
+Each snapshot connection is then set up and locked down, in order:
 
-1. Configured views are created as `TEMP VIEW`s. A view that fails is dropped
-   and reported, and the rest of the database still works.
-2. `PRAGMA trusted_schema=OFF` and `PRAGMA query_only=ON`.
-3. Limits: no attached databases, 16 MB strings and blobs, 100 KB statements.
-4. A default-deny authorizer. It allows `SELECT`, column reads, recursive CTEs,
+1. Limits: no attached databases, 16 MB strings and blobs, 100 KB statements.
+   `PRAGMA trusted_schema=OFF`.
+2. A setup authorizer, which adds to the query authorizer only what creating
+   temp views and tables takes. Nothing in `main` can be written.
+3. The database's view pack, if config names one, all or nothing; then config
+   views, each on its own. A view that fails is dropped and reported, and the
+   rest of the database still works. See [docs/views.md](docs/views.md).
+4. `PRAGMA query_only=ON`, then the query authorizer replaces the setup one. It
+   denies by default and allows `SELECT`, column reads, recursive CTEs,
    SQLite's core, date, math and JSON functions, and the schema pragmas
    `table_info`, `table_xinfo`, `table_list`, `index_list`, `index_info`,
    `index_xinfo` and `foreign_key_list`. Everything else is denied, including
@@ -121,12 +126,23 @@ runs.
 
 See [examples/config.toml](examples/config.toml). Each database has a `name`, a
 `path` (a glob that must match exactly one file), optional `notes` (markdown,
-relative to the config file), `views` (name to SELECT) and `refresh`.
+relative to the config file), `pack` (a view pack directory), `views` (name to
+SELECT), `refresh` and `refresh_timeout`. `heap_limit` caps the memory SQLite
+uses across all snapshots.
 
 ```sh
 sqlite-mcp -config ~/.config/sqlite-mcp/config.toml check   # snapshot everything, print status
 sqlite-mcp -config ~/.config/sqlite-mcp/config.toml serve
+sqlite-mcp check-pack path/to/pack                           # test a view pack against its fixture
 ```
+
+## View packs
+
+A view pack is a directory of SQL views that describes an app's data model on
+top of its raw schema: decoded IDs, times and codes, one view per concept. It
+lives with whatever uses it, not in this repository, and a database names it
+with `pack`. [docs/views.md](docs/views.md) covers the layout, checks and the
+column conventions packs follow; [examples/pack](examples/pack) is a small one.
 
 Each tool call is logged as one JSON line to `query_log`, rotated at 10 MB.
 

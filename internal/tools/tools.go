@@ -92,12 +92,12 @@ func (t *Tools) Register(s *mcp.Server) {
 	s.AddReceivingMiddleware(codeArgumentErrors)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_databases",
-		Description: "List the local app databases this server can read, with each snapshot's age, any refresh error, configured views and a summary of the notes. Start here. " + untrusted,
+		Description: "List the local app databases this server can read, with each snapshot's age, any refresh error, its view pack and configured views, and a summary of the notes. Start here. " + untrusted,
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
 	}, handler(t.listDatabases))
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "describe",
-		Description: "Describe a database: its notes, tables and views with their SQL and row counts, and the status of configured views. Pass table for one table's columns, indexes and foreign keys. " + untrusted,
+		Description: "Describe a database: its notes and its view pack's notes, tables and views with their SQL and row counts, and the status of the pack and configured views. Prefer a pack's views over the tables beneath them: their columns are documented and stable. Pass table for one table's or view's columns, indexes and foreign keys. " + untrusted,
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
 	}, handler(t.describe))
 	mcp.AddTool(s, &mcp.Tool{
@@ -146,20 +146,50 @@ type DescribeInput struct {
 
 // DescribeOutput is the result of describe.
 type DescribeOutput struct {
-	Database string               `json:"db"`
-	Notes    string               `json:"notes,omitempty"`
-	Objects  []Object             `json:"objects,omitempty"`
-	Views    []sandbox.ViewStatus `json:"configured_views,omitempty"`
-	Table    *TableDetail         `json:"table,omitempty"`
-	Snapshot catalog.Status       `json:"snapshot"`
+	Database  string               `json:"db"`
+	Notes     string               `json:"notes,omitempty"`
+	PackNotes string               `json:"pack_notes,omitempty"`
+	Objects   []Object             `json:"objects,omitempty"`
+	Pack      *sandbox.PackStatus  `json:"pack,omitempty"`
+	Views     []sandbox.ViewStatus `json:"configured_views,omitempty"`
+	Table     *TableDetail         `json:"table,omitempty"`
+	Snapshot  catalog.Status       `json:"snapshot"`
 }
 
 // Object is a table, view or index in the schema.
 type Object struct {
 	Type string `json:"type"`
 	Name string `json:"name"`
-	SQL  string `json:"sql,omitempty"`
-	Rows *int64 `json:"rows,omitempty"`
+	// Source is "pack" or "config" for views the server created, and empty
+	// for the database's own objects.
+	Source string `json:"source,omitempty"`
+	// Materialized marks a pack view stored as a table for this snapshot.
+	Materialized bool   `json:"materialized,omitempty"`
+	Deprecated   string `json:"deprecated,omitempty"`
+	SQL          string `json:"sql,omitempty"`
+	Rows         *int64 `json:"rows,omitempty"`
+}
+
+// annotate marks objects the pack or config created. A materialized pack
+// view is a temp table, so it is reported as a view.
+func annotate(o *Object, st catalog.Status) {
+	if st.Pack != nil {
+		for _, v := range st.Pack.Views {
+			if v.Name == o.Name {
+				o.Source, o.Materialized, o.Deprecated = "pack", v.Materialized, v.Deprecated
+				if v.Materialized {
+					o.Type = "view"
+				}
+				return
+			}
+		}
+	}
+	for _, v := range st.Views {
+		if v.Name == o.Name && v.Error == "" {
+			o.Source = "config"
+			return
+		}
+	}
 }
 
 // TableDetail describes one table or view.
@@ -199,18 +229,24 @@ func (t *Tools) describe(ctx context.Context, req *mcp.CallToolRequest, in Descr
 	out := DescribeOutput{Database: in.DB}
 	d, err := t.get(req, in.DB)
 	if err == nil {
-		ctx, cancel := context.WithTimeout(ctx, t.Timeout)
-		defer cancel()
 		err = d.Use(ctx, func(conn *sql.Conn, st catalog.Status) error {
+			ctx, cancel := context.WithTimeout(ctx, t.Timeout)
+			defer cancel()
 			out.Snapshot = st
 			if in.Table != "" {
 				detail, err := describeTable(ctx, conn, in.Table)
+				if detail != nil {
+					annotate(&detail.Object, st)
+				}
 				out.Table = detail
 				return err
 			}
-			out.Notes = d.Notes
-			out.Views = st.Views
+			out.Notes, out.PackNotes = d.Notes, d.PackNotes
+			out.Pack, out.Views = st.Pack, st.Views
 			objects, err := listObjects(ctx, conn)
+			for i := range objects {
+				annotate(&objects[i], st)
+			}
 			out.Objects = objects
 			return err
 		})
@@ -385,17 +421,18 @@ func (t *Tools) query(ctx context.Context, req *mcp.CallToolRequest, in QueryInp
 	var size int
 	d, err := t.get(req, in.DB)
 	if err == nil {
-		ctx, cancel := context.WithTimeout(ctx, t.Timeout)
-		defer cancel()
 		err = d.Use(ctx, func(conn *sql.Conn, st catalog.Status) error {
+			// The query's deadline starts once the snapshot is ready.
+			ctx, cancel := context.WithTimeout(ctx, t.Timeout)
+			defer cancel()
 			out.SnapshotAge, out.SnapshotError = st.AgeSeconds, st.Error
 			var err error
 			size, err = run(ctx, conn, in.SQL, maxRows, t.MaxBytes, &out)
+			if errors.Is(err, context.DeadlineExceeded) {
+				err = fmt.Errorf("query exceeded %s: %w", t.Timeout, err)
+			}
 			return err
 		})
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		err = fmt.Errorf("query exceeded %s: %w", t.Timeout, err)
 	}
 	t.log(req, "query", in.DB, in.SQL, start, out.RowCount, size, out.Truncated, err)
 	if err != nil {

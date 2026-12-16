@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/bendrucker/sqlite-mcp/internal/pack"
 )
 
 // Config is the whole configuration file.
@@ -29,6 +31,10 @@ type Config struct {
 	// satisfy. Deprecated: it is read as a caller named "default" that can
 	// use every database. Use Callers.
 	PeerRequirement string `toml:"peer_requirement"`
+	// HeapLimit is SQLite's process-wide hard heap limit in bytes. Every
+	// snapshot, including the one being replaced during a refresh, and
+	// every materialized pack view counts toward it.
+	HeapLimit int64 `toml:"heap_limit"`
 
 	// Callers are the clients allowed to connect, checked in order. The
 	// first whose requirement a peer satisfies names it.
@@ -63,13 +69,20 @@ type Database struct {
 	Path string `toml:"path"`
 	// Notes is a markdown file describing the database, relative to the config file.
 	Notes string `toml:"notes"`
-	// Views are created as temporary views on every snapshot, by name.
+	// Pack is a view pack directory, relative to the config file.
+	Pack string `toml:"pack"`
+	// Views are created as temporary views on every snapshot, by name, after
+	// the pack's views.
 	Views map[string]string `toml:"views"`
 	// Refresh is the minimum interval between snapshots.
 	Refresh Duration `toml:"refresh"`
+	// RefreshTimeout bounds taking a snapshot and creating its views.
+	RefreshTimeout Duration `toml:"refresh_timeout"`
 
 	// NotesText is the content of Notes, read at load time.
 	NotesText string `toml:"-"`
+	// PackData is the loaded Pack, read at load time.
+	PackData *pack.Pack `toml:"-"`
 }
 
 // Duration is a time.Duration written as a string such as "30s".
@@ -86,10 +99,12 @@ func (d *Duration) UnmarshalText(b []byte) error {
 }
 
 const (
-	DefaultQueryTimeout = 5 * time.Second
-	DefaultMaxRows      = 200
-	DefaultMaxBytes     = 256 << 10
-	DefaultRefresh      = 30 * time.Second
+	DefaultQueryTimeout   = 5 * time.Second
+	DefaultMaxRows        = 200
+	DefaultMaxBytes       = 256 << 10
+	DefaultRefresh        = 30 * time.Second
+	DefaultRefreshTimeout = 30 * time.Second
+	DefaultHeapLimit      = 1 << 30
 )
 
 var identifier = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
@@ -126,6 +141,9 @@ func (c *Config) normalize(base string) error {
 	if c.MaxBytes == 0 {
 		c.MaxBytes = DefaultMaxBytes
 	}
+	if c.HeapLimit == 0 {
+		c.HeapLimit = DefaultHeapLimit
+	}
 	if len(c.Databases) == 0 {
 		errs = append(errs, errors.New("at least one database is required"))
 	}
@@ -147,22 +165,36 @@ func (c *Config) normalize(base string) error {
 		if d.Refresh.Duration == 0 {
 			d.Refresh.Duration = DefaultRefresh
 		}
+		if d.RefreshTimeout.Duration == 0 {
+			d.RefreshTimeout.Duration = DefaultRefreshTimeout
+		}
 		for name := range d.Views {
 			if !identifier.MatchString(name) {
 				errs = append(errs, fmt.Errorf("database %q: view name %q must match %s", d.Name, name, identifier))
 			}
 		}
 		if d.Notes != "" {
-			p := ExpandHome(d.Notes)
-			if !filepath.IsAbs(p) {
-				p = filepath.Join(base, p)
-			}
+			p := relative(base, d.Notes)
 			b, err := os.ReadFile(p)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("database %q: notes: %w", d.Name, err))
 			}
 			d.Notes = p
 			d.NotesText = string(b)
+		}
+		if d.Pack != "" {
+			d.Pack = relative(base, d.Pack)
+			p, err := pack.Load(d.Pack)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("database %q: %w", d.Name, err))
+				continue
+			}
+			d.PackData = p
+			for _, v := range p.Views {
+				if _, ok := d.Views[v.Name]; ok {
+					errs = append(errs, fmt.Errorf("database %q: view %q is defined by pack %s; give the config view another name", d.Name, v.Name, p.Name))
+				}
+			}
 		}
 	}
 	errs = append(errs, c.normalizeCallers(seen)...)
@@ -215,6 +247,15 @@ func (c *Config) Scopes() map[string][]string {
 		m[cl.Name] = cl.Databases
 	}
 	return m
+}
+
+// relative expands a leading "~/" and resolves a relative path against base.
+func relative(base, p string) string {
+	p = ExpandHome(p)
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(base, p)
+	}
+	return p
 }
 
 // ExpandHome replaces a leading "~/" with the user's home directory.
