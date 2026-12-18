@@ -14,7 +14,7 @@ case errors.Is(err, sqlitemcp.ErrNotAuthorized): // this binary matches no [[cal
 }
 defer c.Close()
 
-res, err := c.Query(ctx, "things", "SELECT uuid, title FROM TMTask LIMIT 10")
+res, err := c.Query(ctx, "mystuff", "SELECT name FROM location LIMIT 10")
 if sqlitemcp.HasCode(err, sqlitemcp.CodeUnknownDatabase) {
 	// missing, or not in this caller's databases
 }

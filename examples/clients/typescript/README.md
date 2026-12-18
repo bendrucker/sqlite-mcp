@@ -9,7 +9,7 @@ import { NotAuthorizedError, SqliteMcpError, connect, rowObjects } from "./sqlit
 
 const db = await connect(); // or `await using` on Node 24+ and Bun
 try {
-  const res = await db.query("things", "SELECT uuid, title FROM TMTask LIMIT 10");
+  const res = await db.query("mystuff", "SELECT name FROM location LIMIT 10");
   for (const row of rowObjects(res)) console.log(row.title);
 } catch (err) {
   if (err instanceof SqliteMcpError && err.code === "unknown_database") {

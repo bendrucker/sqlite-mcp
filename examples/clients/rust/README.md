@@ -14,7 +14,7 @@ struct Task {
 }
 
 let db = Client::connect(Client::default_socket().expect("HOME is set")).await?;
-match db.query("things", "SELECT uuid, title FROM TMTask LIMIT 10", None).await {
+match db.query("mystuff", "SELECT name FROM location LIMIT 10", None).await {
     Ok(res) => {
         let tasks: Vec<Task> = res.scan()?;
     }
