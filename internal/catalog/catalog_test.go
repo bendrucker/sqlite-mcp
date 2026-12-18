@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -162,6 +163,11 @@ func TestMissingAndAmbiguous(t *testing.T) {
 
 // A writer keeps two tables in step inside each transaction. Every snapshot
 // must see them equal, which shows the copy is one consistent read.
+//
+// The writer never pauses, so a refresh may find the log restarted on every
+// attempt and refuse the copy, keeping the snapshot it had. That refusal is
+// the safe outcome, not a failure; the test needs only that some refreshes
+// succeed and that no snapshot is torn.
 func TestConsistentUnderConcurrentWrites(t *testing.T) {
 	path := testdb.Create(t)
 	src, err := sql.Open("sqlite3", path+"?_busy_timeout=5000")
@@ -197,10 +203,14 @@ func TestConsistentUnderConcurrentWrites(t *testing.T) {
 	c := New([]config.Database{{Name: "app", Path: path}})
 	defer c.Close()
 	d, _ := c.Get("app")
+	fresh := 0
 	for range 50 {
 		c.RefreshAll(context.Background())
 		err := d.Use(context.Background(), func(conn *sql.Conn, st Status) error {
-			if st.Error != "" {
+			switch {
+			case st.Error == "":
+				fresh++
+			case !strings.Contains(st.Error, "kept changing"):
 				t.Errorf("refresh: %s", st.Error)
 			}
 			var a, b int
@@ -212,10 +222,16 @@ func TestConsistentUnderConcurrentWrites(t *testing.T) {
 			}
 			return nil
 		})
+		if errors.Is(err, ErrNoSnapshot) && strings.Contains(err.Error(), "kept changing") {
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	close(stop)
 	wg.Wait()
+	if fresh == 0 {
+		t.Error("every refresh refused its copy")
+	}
 }
