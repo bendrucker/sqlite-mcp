@@ -8,7 +8,7 @@ published package.
 import sqlite_mcp
 
 async with sqlite_mcp.Client() as db:
-    res = await db.query("things", "SELECT uuid, title FROM TMTask LIMIT 10")
+    res = await db.query("mystuff", "SELECT name FROM location LIMIT 10")
     for row in res.dicts():
         print(row["title"])
 ```

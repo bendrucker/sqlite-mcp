@@ -1,9 +1,12 @@
 # sqlite-mcp
 
 A read-only MCP server for the SQLite databases that local apps keep, such as
-MyStuff2 Pro and Things. It serves one generic SQL interface rather than
+MyStuff2 Pro. It serves one generic SQL interface rather than
 app-specific tools: an agent lists the databases, reads their schema and notes,
 and runs SELECTs.
+
+Not every app wants this. Things asks tools not to read its database, even
+read-only, and ships its own MCP server, so this server leaves Things out.
 
 It listens on a Unix socket and is meant to sit behind Tailgate, which adds
 OAuth and exposes it to Claude on the web and in Claude Code.

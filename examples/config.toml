@@ -17,9 +17,9 @@ requirement = 'identifier "com.example.tailgate" and certificate leaf = H"<sha1 
 databases = ["*"]
 
 # [[callers]]
-# name = "things_mcp"
-# requirement = 'identifier "com.example.things-mcp" and certificate leaf = H"<sha1>"'
-# databases = ["things"]
+# name = "inventory_agent"
+# requirement = 'identifier "com.example.inventory-agent" and certificate leaf = H"<sha1>"'
+# databases = ["mystuff"]
 
 [[databases]]
 name = "mystuff"
@@ -31,10 +31,5 @@ notes = "notes/mystuff.md"
 refresh = "30s"
 refresh_timeout = "30s"
 
-# Things keeps its database in a group container. The glob must match exactly
-# one file, so it skips the Backups folder beside it.
-[[databases]]
-name = "things"
-path = "~/Library/Group Containers/*.com.culturedcode.ThingsMac/ThingsData-*/Things Database.thingsdatabase/main.sqlite"
-notes = "notes/things.md"
-refresh = "30s"
+# Things is left out on purpose: Cultured Code asks tools not to read its
+# database, even read-only. Use Things' own MCP server (thingscli mcp) instead.

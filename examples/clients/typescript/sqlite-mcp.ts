@@ -4,7 +4,7 @@
 //
 //   const db = await connect();
 //   try {
-//     const res = await db.query("things", "SELECT uuid, title FROM TMTask LIMIT 10");
+//     const res = await db.query("mystuff", "SELECT name FROM location LIMIT 10");
 //   } finally {
 //     await db.close(); // or `await using db = ...` on Node 24+ and Bun
 //   }

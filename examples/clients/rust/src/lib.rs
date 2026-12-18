@@ -14,7 +14,7 @@
 //!
 //! let socket = Client::default_socket().expect("HOME is set");
 //! let db = Client::connect(socket).await?;
-//! let res = db.query("things", "SELECT uuid, title FROM TMTask LIMIT 10", None).await?;
+//! let res = db.query("mystuff", "SELECT name FROM location LIMIT 10", None).await?;
 //! let tasks: Vec<Task> = res.scan()?;
 //! db.close().await;
 //! # Ok(())
