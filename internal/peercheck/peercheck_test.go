@@ -196,3 +196,18 @@ func TestAdopt(t *testing.T) {
 	}
 	c.Close()
 }
+
+func TestLaunchdBindPath(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"/var/run/com.apple.launchd.hXmIUs4x1I/Listener":         true,
+		"/private/var/run/com.apple.launchd.hXmIUs4x1I/Listener": true,
+		"/var/run/other/Listener":                                false,
+		"/tmp/com.apple.launchd.hXmIUs4x1I/Listener":             false,
+		"/var/run/com.apple.launchd.hXmIUs4x1I/sub/Listener":     false,
+		"/Users/ben/.local/state/sqlite-mcp/sqlite-mcp.sock":     false,
+	} {
+		if got := launchdBindPath(addr); got != want {
+			t.Errorf("launchdBindPath(%q) = %v, want %v", addr, got, want)
+		}
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -111,8 +112,12 @@ func Listen(path string, check Check, onReject func(error)) (*Listener, error) {
 // Adopt checks connections on a socket someone else opened, such as launchd.
 // The socket must be listening at path, in a directory PrepareDir accepts,
 // and closed to other users.
+//
+// launchd binds an activated socket in a private directory under /var/run and
+// then moves it to its SockPathName, so the listener reports that first path
+// as its address. Adopt accepts that address too and checks the file at path.
 func Adopt(path string, ln *net.UnixListener, check Check, onReject func(error)) (*Listener, error) {
-	if got := ln.Addr().String(); got != path {
+	if got := ln.Addr().String(); got != path && !launchdBindPath(got) {
 		return nil, fmt.Errorf("adopted socket listens at %q, not %q", got, path)
 	}
 	if err := PrepareDir(filepath.Dir(path)); err != nil {
@@ -214,3 +219,12 @@ func SameUser(c *net.UnixConn) (Peer, error) {
 }
 
 var errUnsupported = errors.New("peer credentials are not supported on this platform")
+
+// launchdBindPath reports whether addr is where launchd first binds a socket
+// it activates: /var/run/com.apple.launchd.XXXXXXXXXX/<socket key>.
+func launchdBindPath(addr string) bool {
+	dir := filepath.Dir(addr)
+	parent := filepath.Dir(dir)
+	return (parent == "/var/run" || parent == "/private/var/run") &&
+		strings.HasPrefix(filepath.Base(dir), "com.apple.launchd.")
+}
