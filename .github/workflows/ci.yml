@@ -12,12 +12,37 @@ env:
   GOFLAGS: -tags=sqlite_omit_load_extension
 
 jobs:
+  # macOS runners are scarce, so a pull request that changes only docs, the
+  # Python, Rust and TypeScript clients, or other workflows skips them. A push
+  # to main repeats what its pull request ran, so there macOS runs only to save
+  # a cache for new modules.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      macos: ${{ steps.decide.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Decide whether the macOS tests run
+        id: decide
+        env:
+          # A pull request checks out its merge commit, whose first parent is main.
+          BASE: ${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
+        run: |
+          changed="$(git diff --name-only --no-renames "$BASE" HEAD)"
+          echo "$changed"
+          macos=false
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            if grep -qE '^go\.(mod|sum)$' <<< "$changed"; then macos=true; fi
+          elif grep -qE '^\.github/workflows/ci\.yml$' <<< "$changed" ||
+            grep -qvE '\.md$|^docs/|^\.github/|^examples/clients/(python|rust|typescript)/' <<< "$changed"; then
+            macos=true
+          fi
+          echo "macos=$macos" >> "$GITHUB_OUTPUT"
+
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -27,7 +52,11 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: go test -race ./...
 
-  bundle:
+  # The tests and the bundle share a job because each job takes a runner.
+  macos:
+    needs: changes
+    # Anything but a clear no runs it, including a changes job that failed.
+    if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
@@ -36,6 +65,8 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race ./...
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: "~> v2"
