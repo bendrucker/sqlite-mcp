@@ -3,7 +3,8 @@
 // A socket's file permissions decide who can connect, which on a single-user
 // machine means every process the user runs. The server holds privacy grants
 // that those processes may not have, so each connection's peer is checked on
-// accept, and a rejected connection's input is never parsed.
+// accept, and a rejected connection's input is never parsed. ConnContext and
+// FromContext check it again for each HTTP request.
 package peercheck
 
 import (
@@ -148,7 +149,7 @@ func (l *Listener) Accept() (net.Conn, error) {
 			}
 			continue
 		}
-		return &Conn{UnixConn: c, Peer: peer}, nil
+		return &Conn{UnixConn: c, Peer: peer, check: l.check}, nil
 	}
 }
 
@@ -186,23 +187,41 @@ func (l *Listener) reject(c *net.UnixConn) {
 // Conn is an accepted connection with its verified peer.
 type Conn struct {
 	*net.UnixConn
-	Peer Peer
+	Peer  Peer
+	check Check
 }
 
-type peerKey struct{}
+// Recheck checks the peer again and returns an error if it is no longer the
+// one that was accepted.
+func (c *Conn) Recheck() (Peer, error) {
+	p, err := c.check(c.UnixConn)
+	if err != nil {
+		return Peer{}, err
+	}
+	if p != c.Peer {
+		return Peer{}, fmt.Errorf("peer changed from %s to %s", c.Peer, p)
+	}
+	return p, nil
+}
 
-// ConnContext is an http.Server.ConnContext that records the peer.
+type connKey struct{}
+
+// ConnContext is an http.Server.ConnContext that records the connection.
 func ConnContext(ctx context.Context, c net.Conn) context.Context {
 	if pc, ok := c.(*Conn); ok {
-		return context.WithValue(ctx, peerKey{}, pc.Peer)
+		return context.WithValue(ctx, connKey{}, pc)
 	}
 	return ctx
 }
 
-// FromContext returns the peer recorded by ConnContext.
-func FromContext(ctx context.Context) (Peer, bool) {
-	p, ok := ctx.Value(peerKey{}).(Peer)
-	return p, ok
+// FromContext rechecks and returns the peer of the connection recorded by
+// ConnContext.
+func FromContext(ctx context.Context) (Peer, error) {
+	c, ok := ctx.Value(connKey{}).(*Conn)
+	if !ok {
+		return Peer{}, errors.New("no checked connection")
+	}
+	return c.Recheck()
 }
 
 // SameUser accepts peers running as the server's own user. On macOS this is

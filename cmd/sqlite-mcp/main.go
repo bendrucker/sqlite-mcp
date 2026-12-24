@@ -197,7 +197,7 @@ func serve(ctx context.Context, cfg *config.Config, cat *catalog.Catalog, allowS
 	ln.RejectReply = []byte(forbidden)
 
 	srv := &http.Server{
-		Handler:           withPeer(handler),
+		Handler:           withPeer(handler, logger),
 		ConnContext:       peercheck.ConnContext,
 		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
@@ -310,15 +310,21 @@ func peerCheck(callers []config.Caller, allowSameUser bool) (peercheck.Check, er
 }
 
 // withPeer passes the verified peer to tool handlers as a header, replacing
-// anything the client sent under that name.
-func withPeer(next http.Handler) http.Handler {
+// anything the client sent under that name. It refuses a request whose peer no
+// longer passes the check the connection was accepted on.
+func withPeer(next http.Handler, logger *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del(tools.PeerHeader)
 		r.Header.Del(tools.CallerHeader)
-		if p, ok := peercheck.FromContext(r.Context()); ok {
-			r.Header.Set(tools.PeerHeader, p.String())
-			r.Header.Set(tools.CallerHeader, p.Caller)
+		p, err := peercheck.FromContext(r.Context())
+		if err != nil {
+			logger.Warn("rejected request", "error", err)
+			w.Header().Set("Connection", "close")
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
 		}
+		r.Header.Set(tools.PeerHeader, p.String())
+		r.Header.Set(tools.CallerHeader, p.Caller)
 		next.ServeHTTP(w, r)
 	})
 }
