@@ -6,12 +6,12 @@ A `v*` tag on `main` builds `SQLite MCP.app` for Apple silicon, signs it with a 
 git tag v0.1.0 origin/main && git push origin v0.1.0
 ```
 
-[release.yml](../.github/workflows/release.yml) splits the work so that the signing key never shares a runner with code that isn't Apple's or GitHub's:
+[release.yml](../.github/workflows/release.yml) splits the work so that the signing key never shares a runner with code that isn't Apple's, GitHub's or AWS's:
 
 | Job | Runs | Holds the key |
 | --- | --- | --- |
 | `build` | the tests, GoReleaser, and the bundle itself, signed ad hoc | no |
-| `sign` | `codesign` on the bundle `build` made, without running it | yes |
+| `sign` | the AWS CLI to fetch the key, then `codesign` on the bundle `build` made, without running it | yes |
 | `publish` | the attestation and the release | no |
 
 Nobody has to approve a run. What protects the key is who can push a `v*` tag.
@@ -42,20 +42,23 @@ GoReleaser sets the `locked` build tag, which removes `-config`, `-allow-same-us
 
 ## Gatekeeper
 
-Releases aren't notarized. Gatekeeper assesses only files marked `com.apple.quarantine`, which mise, `gh` and `curl` don't set. A browser download is marked and refused. Notarizing would add an App Store Connect key to the secrets here.
+Releases aren't notarized. Gatekeeper assesses only files marked `com.apple.quarantine`, which mise, `gh` and `curl` don't set. A browser download is marked and refused. Notarizing would add an App Store Connect key for the `sign` job to hold.
 
 ## Setup
 
-The workflow reads these from an environment named `release`:
+The certificate, its private key and the `.p12` password live in one AWS Secrets Manager secret, so this repo holds no copy. The `sign` job trades its GitHub OIDC token for a role that can read that secret and nothing else, and the role trusts only the `release` environments it names.
 
-| Name | Kind | Value |
-| --- | --- | --- |
-| `SIGNING_P12_BASE64` | secret | the certificate and private key, as a base64 `.p12` |
-| `SIGNING_P12_PASSWORD` | secret | the `.p12`'s password |
-| `SIGNING_CERT_SHA1` | variable | the certificate's SHA-1 fingerprint |
-| `SIGNING_TEAM_ID` | variable | the Apple Developer team ID |
+[bendrucker/infrastructure](https://github.com/bendrucker/infrastructure/tree/main/bootstrap#signing-certificate) defines the secret and the role, and has the commands that load the certificate.
 
-The names match [Tailgate's](https://github.com/bendrucker/tailgate/blob/main/docs/deploying.md#release-signing-setup), whose guide has the commands to export and upload them. The key signs every app from the team, Tailgate included, so a leak here is a leak there. Three settings keep it as hard to reach as it is there:
+The `release` environment holds three variables and no secrets:
+
+| Variable | Value |
+| --- | --- |
+| `AWS_ROLE_ARN` | the role that reads the certificate, set by Terraform |
+| `SIGNING_CERT_SHA1` | the certificate's SHA-1 fingerprint |
+| `SIGNING_TEAM_ID` | the Apple Developer team ID |
+
+The key signs every app from the team, [Tailgate](https://github.com/bendrucker/tailgate) included, so a leak here is a leak there. Three settings keep it hard to reach:
 
 - The `release` environment accepts only `v*` tags.
 - A tag ruleset lets only the maintainer create, move or delete `v*` tags.
