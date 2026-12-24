@@ -56,7 +56,8 @@ index it creates `-shm` and `-wal` beside the database. So each snapshot
 reads the database into memory, applies the committed pages of its `-wal`, and
 opens that image as an in-memory database. It never writes a copy to disk,
 where any process running as you could read it. A hot `-journal` is rolled
-back in that image.
+back in that image. A path that goes through a symlink is refused, because the
+log sits beside the real file: configure the real path.
 
 The copy is checked for consistency. With a WAL, the WAL header must be the
 same before and after: frames appended while copying are harmless, because
