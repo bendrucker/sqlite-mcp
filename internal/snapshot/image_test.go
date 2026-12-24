@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -170,6 +171,50 @@ func TestTakeRefuses(t *testing.T) {
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("snapshot is still blocked")
+			}
+		})
+	}
+}
+
+// The log is beside the real file, so a copy through a link would be stale.
+func TestTakeRefusesLinks(t *testing.T) {
+	link := func(t *testing.T, path string) {
+		t.Helper()
+		if err := errors.Join(os.Rename(path, path+".real"), os.Symlink(path+".real", path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		name string
+		// darwin marks a link that only macOS can refuse.
+		darwin bool
+		setup  func(t *testing.T, path string)
+	}{
+		{name: "database", setup: link},
+		{name: "log", setup: func(t *testing.T, path string) { link(t, path+"-wal") }},
+		{name: "folder", darwin: true, setup: func(t *testing.T, path string) { link(t, filepath.Dir(path)) }},
+		{name: "folder above", darwin: true, setup: func(t *testing.T, path string) { link(t, filepath.Dir(filepath.Dir(path))) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.darwin && runtime.GOOS != "darwin" {
+				t.Skip("only macOS refuses links in every component")
+			}
+			dir := filepath.Join(t.TempDir(), "container", "data")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "app.db")
+			if _, err := open(t, path).Exec("PRAGMA journal_mode=WAL; CREATE TABLE t (id)"); err != nil {
+				t.Fatal(err)
+			}
+			tt.setup(t, path)
+			snap, err := Take(t.Context(), path)
+			if err == nil {
+				snap.Close()
+				t.Fatal("snapshot succeeded")
+			}
+			if !strings.Contains(err.Error(), "configure the real path") {
+				t.Errorf("error doesn't say what to do: %v", err)
 			}
 		})
 	}
