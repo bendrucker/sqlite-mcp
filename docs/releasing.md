@@ -1,6 +1,6 @@
 # Releasing
 
-A `v*` tag on `main` builds `SQLite MCP.app` for Apple silicon, signs it with a Developer ID Application certificate, and publishes `sqlite-mcp-darwin-arm64.tar.gz` with its checksum. GitHub attests the build when the repository is public.
+A `v*` tag on `main` builds `SQLite MCP.app` for Apple silicon, signs it with a Developer ID Application certificate, and publishes `sqlite-mcp-darwin-arm64.tar.gz` with its checksum and a GitHub attestation.
 
 ```sh
 git tag v0.1.0 origin/main && git push origin v0.1.0
@@ -56,5 +56,3 @@ The names match [Tailgate's](https://github.com/bendrucker/tailgate/blob/main/do
 - The `release` environment accepts only `v*` tags.
 - A tag ruleset lets only the maintainer create, move or delete `v*` tags.
 - Immutable releases are on, so a published asset can't change.
-
-On GitHub Free, a private repository has no environment secrets, tag rulesets or attestations. GitHub Pro adds the first two.
