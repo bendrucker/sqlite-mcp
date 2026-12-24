@@ -99,7 +99,7 @@ under a timeout, which stops runaway recursive CTEs.
 
 The socket lives in a directory the server creates with mode 0700 and refuses
 to use if anyone else can read it. Each connection's peer is checked on accept,
-before any request is read:
+before any request is read, and again for each request:
 
 - **Linux:** the peer's uid (`SO_PEERCRED`) must match the server's.
 - **macOS:** the peer must run as the server's user, and the code behind its
@@ -119,7 +119,8 @@ server reads `peer_requirement` (deprecated) as a caller named `default` with
 every database, or makes that caller with no requirement.
 
 A rejected peer gets `HTTP/1.1 403` once it starts sending, then the
-connection closes. Its request is discarded unparsed.
+connection closes. Its request is discarded unparsed. A peer that no longer
+passes when it sends a request gets a 403, and the connection closes.
 
 Local Claude Code connects through Tailgate like Claude on the web, so
 Tailgate is the first caller. Another MCP server becomes a caller once it ships

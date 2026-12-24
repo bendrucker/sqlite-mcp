@@ -37,7 +37,7 @@ flowchart LR
 | Boundary | Enforced by |
 |---|---|
 | Other users | Directory mode 0700, socket mode 0600, peer uid check |
-| Other processes of the same user | Code requirement checked against the peer's audit token |
+| Other processes of the same user | Code requirement checked against the peer's audit token, on accept and for each request |
 | Databases a caller may not read | `[[callers]].databases`; the rest answer `unknown_database` |
 | Writes to app data | Queries run on snapshots; the authorizer refuses writes |
 | Remote clients | Tailgate's OAuth; the server sees Tailgate as one caller |
@@ -61,6 +61,7 @@ sequenceDiagram
   else caller matches
     L->>H: conn tagged with Peer{caller, identity}
     C->>H: POST /mcp tools/call (Mcp-Protocol-Version 2026-07-28)
+    H->>H: check the peer again, 403 and close if it changed
     H->>H: drop client X-Sqlite-Mcp-* headers, set Peer and Caller
     H->>T: call(caller, args)
     T->>T: check db is in the caller's list

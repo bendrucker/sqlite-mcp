@@ -211,3 +211,35 @@ func TestLaunchdBindPath(t *testing.T) {
 		}
 	}
 }
+
+func TestRecheck(t *testing.T) {
+	accepted := Peer{UID: 1, PID: 2, Identity: "client", Caller: "a"}
+	for _, tt := range []struct {
+		name string
+		peer Peer
+		err  error
+		want string
+	}{
+		{name: "same peer", peer: accepted},
+		{name: "no longer passes", err: errors.New("denied"), want: "denied"},
+		{name: "another process", peer: Peer{UID: 1, PID: 3, Identity: "client", Caller: "a"}, want: "peer changed"},
+		{name: "another caller", peer: Peer{UID: 1, PID: 2, Identity: "client", Caller: "b"}, want: "peer changed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &Conn{Peer: accepted, check: func(*net.UnixConn) (Peer, error) { return tt.peer, tt.err }}
+			p, err := FromContext(ConnContext(t.Context(), c))
+			if tt.want == "" {
+				if err != nil || p != accepted {
+					t.Errorf("got %v, %v", p, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("got %v, want %q", err, tt.want)
+			}
+		})
+	}
+	if _, err := FromContext(t.Context()); err == nil {
+		t.Error("a request with no checked connection passed")
+	}
+}
