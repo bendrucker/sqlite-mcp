@@ -39,8 +39,9 @@ type Snapshot struct {
 // copyAttempts bounds retries when the source changes during a copy.
 const copyAttempts = 5
 
-// maxImage bounds a snapshot when SQLite has no heap limit.
-const maxImage = 4 << 30
+// maxImage is SQLite's largest single allocation. A snapshot is one, so no
+// heap limit allows a bigger database.
+const maxImage = 2147483391
 
 // Take copies the database at source into a new in-memory database.
 func Take(ctx context.Context, source string) (_ *Snapshot, err error) {
@@ -127,6 +128,15 @@ func readConsistent(ctx context.Context, src string, limit int64) ([]byte, error
 		if err != nil {
 			return nil, err
 		}
+		// Check this before the files are compared: the app writes the last pages
+		// of such a transaction before it commits, and the comparison catches that.
+		done, err := committed(files.journal)
+		if err != nil {
+			return nil, err
+		}
+		if done {
+			files.journal = nil
+		}
 		after, err := fingerprint(src)
 		if err != nil {
 			return nil, err
@@ -149,16 +159,15 @@ func readFiles(ctx context.Context, src string, limit int64) (f files, err error
 	if f.db, err = readFile(ctx, src, limit); err != nil {
 		return files{}, err
 	}
+	// A log can outgrow both the database and its limit, since it keeps old
+	// versions of a page. Only the image that comes out of it counts.
 	for suffix, b := range map[string]*[]byte{"-journal": &f.journal, "-wal": &f.wal} {
-		if *b, err = readFile(ctx, src+suffix, limit); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if *b, err = readFile(ctx, src+suffix, maxImage); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return files{}, err
 		}
 	}
 	return f, nil
 }
-
-// errSuperJournal reports an unfinished transaction over several databases.
-var errSuperJournal = errors.New("a transaction over several databases is unfinished")
 
 // image returns the database as SQLite would see it after rolling back an
 // unfinished transaction and reading the log.
@@ -176,11 +185,16 @@ func (f files) image(ctx context.Context, limit int64) ([]byte, error) {
 	if len(image) == 0 {
 		return nil, nil
 	}
-	if len(image) < 100 || string(image[:16]) != "SQLite format 3\x00" {
+	if len(image) < headerSize || string(image[:16]) != "SQLite format 3\x00" {
 		return nil, errors.New("file is not a database")
 	}
 	// The image has no log, so mark it as a rollback-journal database.
-	image[18], image[19] = 1, 1
+	// Leave any other version alone, so SQLite refuses a format it can't read.
+	for i := 18; i < 20; i++ {
+		if image[i] == 2 {
+			image[i] = 1
+		}
+	}
 	return image, nil
 }
 

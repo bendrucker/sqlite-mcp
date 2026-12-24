@@ -3,7 +3,10 @@ package snapshot
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"os"
+	"regexp"
 )
 
 const (
@@ -13,15 +16,14 @@ const (
 	journalSector = 512
 	// lockByte is the offset of the page SQLite keeps free for its locks.
 	lockByte = 1 << 30
+	// maxPath is the longest super-journal name SQLite reads.
+	maxPath = 512
 )
 
 // applyJournal undoes an unfinished transaction by writing the original pages
 // that a rollback journal saved over a database image, following SQLite's
 // own playback. See https://www.sqlite.org/fileformat2.html#the_rollback_journal.
 func applyJournal(ctx context.Context, image, journal []byte, limit int64) ([]byte, error) {
-	if namesSuperJournal(journal) {
-		return nil, errSuperJournal
-	}
 	length := int64(len(journal))
 	sector := int64(journalSector)
 	var size, pages int64
@@ -91,12 +93,49 @@ func powerOfTwo(n, low, high int64) bool {
 	return n >= low && n <= high && n&(n-1) == 0
 }
 
-// namesSuperJournal reports whether the journal belongs to a transaction over
-// several databases, which only the app can resolve.
-func namesSuperJournal(journal []byte) bool {
-	if len(journal) < 16 {
-		return false
+// committed reports whether the journal belongs to a transaction over several
+// databases that has already committed. Such a journal names a super-journal
+// at its end, and deleting the super-journal is what commits, so once that file
+// is gone the journal must not be played back.
+func committed(journal []byte) (bool, error) {
+	name := superJournal(journal)
+	if name == "" {
+		return false, nil
 	}
-	tail := journal[len(journal)-16:]
-	return string(tail[8:]) == journalMagic && binary.BigEndian.Uint32(tail) != 0
+	fi, err := os.Stat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return fi.Mode().IsRegular() && fi.Size() == 0, nil
+}
+
+// superName is the ending SQLite gives every super-journal.
+var superName = regexp.MustCompile(`-mj[0-9A-Fa-f]{6}9[0-9A-Fa-f]{2}$`)
+
+// superJournal returns the super-journal a journal names, or "" if there is
+// none or the name is damaged, in which case SQLite plays the journal back.
+func superJournal(journal []byte) string {
+	n := int64(len(journal))
+	// A journal with a zeroed header is a finished one that the app kept.
+	if n < 16 || journal[0] == 0 || string(journal[n-8:]) != journalMagic {
+		return ""
+	}
+	size := int64(binary.BigEndian.Uint32(journal[n-16:]))
+	if size == 0 || size > maxPath || size > n-16 {
+		return ""
+	}
+	name := journal[n-16-size : n-16]
+	// SQLite has summed the name as signed and as unsigned bytes.
+	var signed, unsigned uint32
+	for _, b := range name {
+		signed += uint32(int8(b))
+		unsigned += uint32(b)
+	}
+	if sum := binary.BigEndian.Uint32(journal[n-12:]); sum != signed && sum != unsigned || !superName.Match(name) {
+		return ""
+	}
+	return string(name)
 }

@@ -6,10 +6,18 @@ import (
 	"fmt"
 )
 
-const frameHeaderSize = 24
+const (
+	frameHeaderSize = 24
+	// headerSize is the length of a database's own header.
+	headerSize = 100
+)
 
-// pageSize reads the page size from a database header.
+// pageSize reads the page size from a database header. It is 1, which is never
+// valid, when there is none.
 func pageSize(image []byte) int {
+	if len(image) < headerSize {
+		return 1
+	}
 	if n := int(binary.BigEndian.Uint16(image[16:])); n != 1 {
 		return max(n, 1)
 	}

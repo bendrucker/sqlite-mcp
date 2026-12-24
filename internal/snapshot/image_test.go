@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/binary"
@@ -118,16 +119,27 @@ func TestTakeRefuses(t *testing.T) {
 		}},
 		{name: "log is a fifo", setup: func(t *testing.T, path string) { fifo(t, path+"-wal") }},
 		{name: "journal is a fifo", setup: func(t *testing.T, path string) { fifo(t, path+"-journal") }},
-		{name: "transaction over several databases", setup: func(t *testing.T, path string) {
-			name := path + "-mj00000000"
-			tail := binary.BigEndian.AppendUint32([]byte(name), uint32(len(name)))
-			tail = append(binary.BigEndian.AppendUint32(tail, 0), journalMagic...)
-			if err := os.WriteFile(path+"-journal", append([]byte(journalMagic), tail...), 0o600); err != nil {
+		{name: "not a database", setup: func(t *testing.T, path string) {
+			if err := os.WriteFile(path, make([]byte, 4096), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{name: "not a database", setup: func(t *testing.T, path string) {
-			if err := os.WriteFile(path, make([]byte, 4096), 0o600); err != nil {
+		{name: "too short for a header, with a journal", setup: func(t *testing.T, path string) {
+			journal := make([]byte, 1024)
+			copy(journal, journalMagic)
+			binary.BigEndian.PutUint32(journal[16:], 1)
+			binary.BigEndian.PutUint32(journal[20:], journalSector)
+			if err := errors.Join(os.WriteFile(path, []byte("SQLite"), 0o600), os.WriteFile(path+"-journal", journal, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "format from a later SQLite", setup: func(t *testing.T, path string) {
+			f, err := os.OpenFile(path, os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.WriteAt([]byte{3, 3}, 18)
+			if err := errors.Join(err, f.Close()); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -161,6 +173,107 @@ func TestTakeRefuses(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A transaction over several databases commits when its super-journal is
+// deleted. Until then its journal rolls back, and after that it must not.
+func TestTakeSeveralDatabases(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	read := func(name string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	exec := func(db *sql.DB, query string) {
+		t.Helper()
+		if _, err := db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := open(t, path)
+	exec(w, "PRAGMA cache_size=2; CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 200) INSERT INTO t (v) SELECT 'old' || hex(zeroblob(200)) FROM n; BEGIN; UPDATE t SET v = 'new' || hex(zeroblob(200))")
+	unfinished, journal := read(path), read(path+"-journal")
+	exec(w, "COMMIT")
+	finished := read(path)
+
+	for _, tt := range []struct {
+		name    string
+		image   []byte
+		super   []byte
+		damaged bool
+		want    string
+	}{
+		{name: "unfinished", image: unfinished, super: []byte("app.db-journal\x00"), want: "old"},
+		{name: "committed", image: finished, want: "new"},
+		{name: "committed, with an empty file left", image: finished, super: []byte{}, want: "new"},
+		{name: "damaged name", image: unfinished, damaged: true, want: "old"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "app.db")
+			super := path + "-mj000000900"
+			tail := appendSuper(journal, super)
+			if tt.damaged {
+				tail[len(tail)-9]++
+			}
+			err := errors.Join(os.WriteFile(path, tt.image, 0o600), os.WriteFile(path+"-journal", tail, 0o600))
+			if tt.super != nil {
+				err = errors.Join(err, os.WriteFile(super, tt.super, 0o600))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			const query = "SELECT count(*) || min(substr(v, 1, 3)) || max(substr(v, 1, 3)) FROM t"
+			want := "200" + tt.want + tt.want
+			snap, err := Take(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer snap.Close()
+			var got, reader string
+			if err := snap.Conn.QueryRowContext(t.Context(), query).Scan(&got); err != nil || got != want {
+				t.Errorf("snapshot has %q, %v; want %q", got, err, want)
+			}
+			if err := open(t, path).QueryRow(query).Scan(&reader); err != nil || reader != want {
+				t.Errorf("SQLite reads %q, %v; want %q", reader, err, want)
+			}
+		})
+	}
+}
+
+// A log keeps every version of a page, so it can be far bigger than the image.
+func TestReadLogLargerThanLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.db")
+	w := open(t, path)
+	if _, err := w.Exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT); INSERT INTO t (v) VALUES ('a')"); err != nil {
+		t.Fatal(err)
+	}
+	for range 50 {
+		if _, err := w.Exec("UPDATE t SET v = v || 'a'"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const limit = 64 << 10
+	if fi, err := os.Stat(path + "-wal"); err != nil || fi.Size() <= limit {
+		t.Fatalf("log is %d bytes, %v; want more than the limit", fi.Size(), err)
+	}
+	if _, err := readConsistent(t.Context(), path, limit); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func appendSuper(journal []byte, name string) []byte {
+	var sum uint32
+	for _, b := range []byte(name) {
+		sum += uint32(b)
+	}
+	b := binary.BigEndian.AppendUint32(bytes.Clone(journal), lockByte/4096+1)
+	b = append(b, name...)
+	b = binary.BigEndian.AppendUint32(b, uint32(len(name)))
+	b = binary.BigEndian.AppendUint32(b, sum)
+	return append(b, journalMagic...)
 }
 
 // FuzzApplyJournal checks applyJournal against SQLite's own rollback.
@@ -248,7 +361,7 @@ func compareWithSQLite(t *testing.T, image []byte, suffix string, log []byte) {
 		return
 	}
 	defer conn.Close()
-	if gotErr != nil && (errors.Is(gotErr, errSuperJournal) || strings.Contains(gotErr.Error(), "byte limit")) {
+	if gotErr != nil && strings.Contains(gotErr.Error(), "byte limit") {
 		return
 	}
 	var version int
