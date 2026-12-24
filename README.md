@@ -107,8 +107,9 @@ before any request is read, and again for each request:
   normally a client's designated requirement (`codesign -d -r- /path/to/tailgate`).
   A uid check alone is not enough there: the server will hold a privacy grant
   that other processes running as you do not, so letting any of them connect
-  would hand that grant to all of them. A caller without a `requirement`
-  refuses to start unless you pass `-allow-same-user`.
+  would hand that grant to all of them. The server refuses to start with a
+  caller that has no `requirement`, unless an unsigned build is passed
+  `-allow-same-user`.
 
 Each `[[callers]]` entry names a client, its `requirement` and the
 `databases` it can use (`["*"]` for all). A peer is matched to the first
@@ -138,10 +139,19 @@ server's own memory, outside that cap, until SQLite has loaded them. Sorts and
 temporary tables stay in memory too, so a sort that doesn't fit fails instead of
 using a temporary file. A database over 2 GiB can't be loaded.
 
+The config decides who can connect and what they can read, so a signed build
+reads only `/Library/Application Support/sqlite-mcp/config.toml`. It refuses to
+start unless root owns that file, the notes and packs it names, and every folder
+above them, and nobody else can write to them. Changing any of them takes
+`sudo`.
+
+An unsigned build (`make build`) has no grant to protect and takes the config as
+a flag:
+
 ```sh
-sqlite-mcp -config ~/.config/sqlite-mcp/config.toml check   # snapshot everything, print status
-sqlite-mcp -config ~/.config/sqlite-mcp/config.toml serve
-sqlite-mcp check-pack path/to/pack                           # test a view pack against its fixture
+bin/sqlite-mcp -config ~/.config/sqlite-mcp/config.toml check   # snapshot everything, print status
+bin/sqlite-mcp -config ~/.config/sqlite-mcp/config.toml serve
+bin/sqlite-mcp check-pack path/to/pack                           # test a view pack against its fixture
 ```
 
 ## View packs
@@ -164,9 +174,10 @@ binary never gets that grant, so sqlite-mcp ships as an app bundle,
 Write the config first:
 
 ```sh
-mkdir -p ~/.config/sqlite-mcp
-cp examples/config.toml ~/.config/sqlite-mcp/config.toml   # then edit
-cp -R examples/notes ~/.config/sqlite-mcp/notes
+dir="/Library/Application Support/sqlite-mcp"
+sudo mkdir -p "$dir"
+sudo install -m 644 examples/config.toml "$dir/config.toml"   # then sudoedit
+sudo cp -R examples/notes "$dir/notes"
 ```
 
 Then add a [release](https://github.com/bendrucker/sqlite-mcp/releases), which is
@@ -186,8 +197,8 @@ mise install
 sqlite-mcp install-agent
 ```
 
-`install-agent` points the agent at the binary it runs from and at `-config`. It
-does nothing when that agent is already loaded, so run it after every upgrade.
+`install-agent` points the agent at the binary it runs from. It does nothing
+when that agent is already loaded, so run it after every upgrade.
 
 The agent is socket-activated: launchd creates the socket at login and starts
 the server on the first connection, so a client that connects while it starts
@@ -216,9 +227,10 @@ signing identity and how a release is made.
 
 `make install` builds and signs the bundle with
 [GoReleaser](https://goreleaser.com/install/), copies it to `~/.local/libexec`
-and points the agent at it. `SIGN_IDENTITY` names the certificate. It defaults to
-a self-signed one called `sqlite-mcp dev`, which you create in Keychain Access
-with Certificate Assistant, type Code Signing.
+and points the agent at it. It reads the same config as a release.
+`SIGN_IDENTITY` names the certificate. It defaults to a self-signed one called
+`sqlite-mcp dev`, which you create in Keychain Access with Certificate
+Assistant, type Code Signing.
 
 On a Mac that runs a release, sign with the same Developer ID, or the build
 turns the grant off. `make install` refuses a build that doesn't match the one

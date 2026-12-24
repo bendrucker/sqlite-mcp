@@ -57,7 +57,7 @@ jobs:
       - name: Run the bundle
         run: |
           mv dist/sqlite-mcp_darwin_arm64*/"$APP" .
-          "$APP/Contents/MacOS/sqlite-mcp" check-pack examples/pack
+          sh scripts/test-locked.sh "$APP/Contents/MacOS/sqlite-mcp"
       - name: Check the versions agree
         if: github.event_name == 'push'
         run: |

@@ -16,7 +16,7 @@ func TestPeerCheck(t *testing.T) {
 	sameUser := []config.Caller{{Name: "default", Databases: []string{"*"}}}
 	_, err := peerCheck(sameUser, false)
 	if runtime.GOOS == "darwin" {
-		if err == nil || !strings.Contains(err.Error(), "-allow-same-user") {
+		if err == nil || !strings.Contains(err.Error(), "no requirement") {
 			t.Errorf("darwin without a requirement: %v", err)
 		}
 	} else if err != nil {
@@ -62,9 +62,27 @@ func TestPrepareSocket(t *testing.T) {
 	}
 }
 
-func TestNewAgent(t *testing.T) {
-	a := newAgent("/x/sqlite-mcp", "/Users/me", "/s", "/etc/sqlite-mcp.toml", true)
-	if want := []string{"-config", "/etc/sqlite-mcp.toml", "-allow-same-user", "serve"}; !slices.Equal(a.Args, want) {
-		t.Errorf("args %q, want %q", a.Args, want)
+func TestAgentArgs(t *testing.T) {
+	want := []string{"-config", "/etc/sqlite-mcp.toml", "-allow-same-user", "serve"}
+	if locked {
+		want = []string{"serve"}
+	}
+	if got := agentArgs("/etc/sqlite-mcp.toml", true); !slices.Equal(got, want) {
+		t.Errorf("args %q, want %q", got, want)
+	}
+}
+
+// The test's config is in a temporary folder, which root doesn't own.
+func TestLoadConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("socket = \"/s\"\n[[databases]]\nname = \"app\"\npath = \"/app.db\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := loadConfig(path)
+	if locked && err == nil {
+		t.Error("a locked build read a config that others can change")
+	}
+	if !locked && err != nil {
+		t.Error(err)
 	}
 }

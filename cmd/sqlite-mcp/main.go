@@ -28,6 +28,7 @@ import (
 	"github.com/bendrucker/sqlite-mcp/internal/packcheck"
 	"github.com/bendrucker/sqlite-mcp/internal/peercheck"
 	"github.com/bendrucker/sqlite-mcp/internal/querylog"
+	"github.com/bendrucker/sqlite-mcp/internal/rootowned"
 	"github.com/bendrucker/sqlite-mcp/internal/sandbox"
 	"github.com/bendrucker/sqlite-mcp/internal/tools"
 )
@@ -40,37 +41,31 @@ func main() {
 }
 
 func run() error {
-	configPath := flag.String("config", "~/.config/sqlite-mcp/config.toml", "configuration file")
-	allowSameUser := flag.Bool("allow-same-user", false, "on macOS, allow a caller without a requirement, which accepts any process running as this user (unsafe once the server holds privacy grants)")
-	flag.Usage = func() {
-		fmt.Fprintf(flag.CommandLine.Output(), "usage: sqlite-mcp [flags] [serve|check|install-agent]\n       sqlite-mcp check-pack [-db path] dir\n\n"+
-			"  serve          listen on the socket launchd passes, or the configured socket (default)\n"+
-			"  check          snapshot every database, print their status and exit\n"+
-			"  install-agent  run this binary with this config as a launchd agent; does nothing\n"+
-			"                 when that agent is already loaded\n"+
-			"  check-pack     apply the view pack in dir to its testdata fixture, or to the\n"+
-			"                 database at -db, and check that requires covers every read\n\n")
-		flag.PrintDefaults()
+	configPath, allowSameUser := lockedConfig, false
+	if !locked {
+		flag.StringVar(&configPath, "config", "~/.config/sqlite-mcp/config.toml", "configuration file")
+		flag.BoolVar(&allowSameUser, "allow-same-user", false, "on macOS, allow a caller without a requirement, which accepts any process running as this user (unsafe once the server holds privacy grants)")
 	}
+	flag.Usage = usage
 	flag.Parse()
 
-	if flag.Arg(0) == "check-pack" {
+	if flag.Arg(0) == "check-pack" && !locked {
 		return checkPack(flag.Args()[1:])
 	}
 
-	cfgPath, err := filepath.Abs(config.ExpandHome(*configPath))
+	cfgPath, err := filepath.Abs(config.ExpandHome(configPath))
 	if err != nil {
 		return err
 	}
-	cfg, err := config.Load(cfgPath)
+	cfg, err := loadConfig(cfgPath)
 	if err != nil {
-		return fmt.Errorf("config: %w", err)
+		return err
 	}
 	if err := sandbox.SetHeapLimit(cfg.HeapLimit); err != nil {
 		return err
 	}
 	if flag.Arg(0) == "install-agent" {
-		return installAgent(cfg, cfgPath, *allowSameUser)
+		return installAgent(cfg, agentArgs(cfgPath, allowSameUser))
 	}
 	cat := catalog.New(cfg.Databases)
 	defer cat.Close()
@@ -81,11 +76,49 @@ func run() error {
 	case "", "serve":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return serve(ctx, cfg, cat, *allowSameUser)
+		return serve(ctx, cfg, cat, allowSameUser)
 	default:
 		flag.Usage()
 		return fmt.Errorf("unknown command %q", cmd)
 	}
+}
+
+// lockedConfig is the only config a locked build reads.
+const lockedConfig = "/Library/Application Support/sqlite-mcp/config.toml"
+
+func usage() {
+	out := flag.CommandLine.Output()
+	if locked {
+		fmt.Fprint(out, "usage: sqlite-mcp [serve|check|install-agent]\n\n")
+	} else {
+		fmt.Fprint(out, "usage: sqlite-mcp [flags] [serve|check|install-agent]\n       sqlite-mcp check-pack [-db path] dir\n\n")
+	}
+	fmt.Fprint(out, "  serve          listen on the socket launchd passes, or the configured socket (default)\n"+
+		"  check          snapshot every database, print their status and exit\n"+
+		"  install-agent  run this binary with this config as a launchd agent; does nothing\n"+
+		"                 when that agent is already loaded\n")
+	if locked {
+		fmt.Fprintf(out, "\nThe config is %s. Only root may change it, or the notes and packs it names.\n", lockedConfig)
+		return
+	}
+	fmt.Fprint(out, "  check-pack     apply the view pack in dir to its testdata fixture, or to the\n"+
+		"                 database at -db, and check that requires covers every read\n\n")
+	flag.PrintDefaults()
+}
+
+func loadConfig(path string) (*config.Config, error) {
+	if !locked {
+		cfg, err := config.Load(path)
+		if err != nil {
+			return nil, fmt.Errorf("config: %w", err)
+		}
+		return cfg, nil
+	}
+	cfg, err := config.LoadChecked(path, rootowned.Check)
+	if err != nil {
+		return nil, fmt.Errorf("config: %w\nPut yours in place with:\n  sudo mkdir -p %q\n  sudo install -m 644 config.toml %q\nand copy the notes and packs it names there with sudo too", err, filepath.Dir(path), path)
+	}
+	return cfg, nil
 }
 
 func check(cat *catalog.Catalog) error {
@@ -241,8 +274,20 @@ func listen(path string, check peercheck.Check, onReject func(error)) (ln *peerc
 
 const label = "com.bendrucker.sqlite-mcp"
 
-// installAgent loads the agent that runs this binary with this config.
-func installAgent(cfg *config.Config, cfgPath string, allowSameUser bool) error {
+// agentArgs are the arguments that start this binary with this config.
+func agentArgs(cfgPath string, allowSameUser bool) []string {
+	if locked {
+		return []string{"serve"}
+	}
+	args := []string{"-config", cfgPath}
+	if allowSameUser {
+		args = append(args, "-allow-same-user")
+	}
+	return append(args, "serve")
+}
+
+// installAgent loads the agent that runs this binary with args.
+func installAgent(cfg *config.Config, args []string) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
@@ -255,7 +300,7 @@ func installAgent(cfg *config.Config, cfgPath string, allowSameUser bool) error 
 	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return err
 	}
-	agent := newAgent(exe, home, cfg.Socket, cfgPath, allowSameUser)
+	agent := newAgent(exe, home, cfg.Socket, args)
 	changed, err := agent.Install(
 		filepath.Join(home, "Library", "LaunchAgents", label+".plist"),
 		func() error { return prepareSocket(cfg.Socket) },
@@ -269,15 +314,11 @@ func installAgent(cfg *config.Config, cfgPath string, allowSameUser bool) error 
 	return nil
 }
 
-func newAgent(exe, home, socket, cfgPath string, allowSameUser bool) launchd.Agent {
-	args := []string{"-config", cfgPath}
-	if allowSameUser {
-		args = append(args, "-allow-same-user")
-	}
+func newAgent(exe, home, socket string, args []string) launchd.Agent {
 	return launchd.Agent{
 		Label:   label,
 		Program: exe,
-		Args:    append(args, "serve"),
+		Args:    args,
 		Socket:  socket,
 		Log:     filepath.Join(home, "Library", "Logs", "sqlite-mcp.log"),
 	}
@@ -311,7 +352,11 @@ func peerCheck(callers []config.Caller, allowSameUser bool) (peercheck.Check, er
 	for _, c := range callers {
 		if c.Requirement == "" {
 			if runtime.GOOS == "darwin" && !allowSameUser {
-				return nil, fmt.Errorf("caller %q has no requirement; on macOS set it to the code requirement of the client that connects (such as Tailgate's), or pass -allow-same-user to accept any process running as you", c.Name)
+				err := fmt.Errorf("caller %q has no requirement; on macOS set it to the code requirement of the client that connects (such as Tailgate's)", c.Name)
+				if !locked {
+					err = fmt.Errorf("%w, or pass -allow-same-user to accept any process running as you", err)
+				}
+				return nil, err
 			}
 			rules = append(rules, peercheck.Rule{Name: c.Name, Check: peercheck.SameUser})
 			continue

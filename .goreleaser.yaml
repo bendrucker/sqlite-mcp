@@ -27,8 +27,11 @@ builds:
       # mattn/go-sqlite3 and the Security framework peer check are cgo.
       - CGO_ENABLED=1
     # internal/sandbox does not compile without this tag; see the Makefile.
+    # locked fixes the config to a file only root can change. The grant belongs
+    # to the signature, so every build signed here has to be locked.
     tags:
       - sqlite_omit_load_extension
+      - locked
     goos:
       - darwin
     goarch:
