@@ -1,0 +1,193 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .goreleaser.yaml
+      - packaging/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  APP: SQLite MCP.app
+  ASSET: sqlite-mcp-darwin-arm64.tar.gz
+  IDENTIFIER: com.bendrucker.sqlite-mcp
+
+jobs:
+  # Builds and runs the bundle. It holds no secrets, so nothing the build or its
+  # dependencies execute can reach the signing key.
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      SIGN_IDENTITY: "-"
+      ALLOW_ADHOC: "1"
+      GOFLAGS: -tags=sqlite_omit_load_extension
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require the tagged commit on main
+        if: github.event_name == 'push'
+        run: |
+          commit="$(git rev-parse 'HEAD^{commit}')"
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "::error::$GITHUB_REF_NAME points at $commit, which is not on main"
+            exit 1
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go test ./...
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.7
+          args: build --clean --single-target ${{ github.event_name != 'push' && '--snapshot' || '' }}
+      # The ad hoc signature carries the hardened runtime, as the real one will.
+      - name: Run the bundle
+        run: |
+          mv dist/sqlite-mcp_darwin_arm64*/"$APP" .
+          "$APP/Contents/MacOS/sqlite-mcp" check-pack examples/pack
+      - name: Check the versions agree
+        if: github.event_name == 'push'
+        run: |
+          plist="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"
+          binary="$(go version -m "$APP/Contents/MacOS/sqlite-mcp" | awk '$1 == "mod" { print $3 }')"
+          if [ "v$plist" != "$GITHUB_REF_NAME" ] || [ "$binary" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::$GITHUB_REF_NAME built a bundle marked $plist with a binary marked $binary"
+            exit 1
+          fi
+      # upload-artifact drops the executable bit, so the bundle travels in a tar.
+      - run: COPYFILE_DISABLE=1 tar -cf unsigned.tar "$APP"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: unsigned
+          path: unsigned.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  # Signs the bundle the build job produced and never executes it. Only a tag
+  # push gets here.
+  sign:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 10
+    environment: release
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+      - run: tar -xf unsigned.tar
+      - name: Import the signing identity
+        env:
+          P12_BASE64: ${{ secrets.SIGNING_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
+          CERT_SHA1: ${{ vars.SIGNING_CERT_SHA1 }}
+          TEAM_ID: ${{ vars.SIGNING_TEAM_ID }}
+        run: |
+          if [ -z "$P12_BASE64" ] || [ -z "$P12_PASSWORD" ] || [ -z "$CERT_SHA1" ] || [ -z "$TEAM_ID" ]; then
+            echo "::error::the release environment needs SIGNING_P12_BASE64, SIGNING_P12_PASSWORD, SIGNING_CERT_SHA1, and SIGNING_TEAM_ID"
+            exit 1
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 32)"
+          umask 077
+          printf '%s' "$P12_BASE64" | base64 -D > "$RUNNER_TEMP/signing.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          security set-keychain-settings -lut 900 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$P12_PASSWORD" -f pkcs12 -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/signing.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
+          expected="$(printf '%s' "$CERT_SHA1" | tr 'A-F' 'a-f')"
+          if ! security find-certificate -a -c "Developer ID Application" -Z "$keychain" | awk '/SHA-1/ { print tolower($3) }' | grep -qx "$expected"; then
+            echo "::error::no imported Developer ID Application certificate matches SIGNING_CERT_SHA1 $expected"
+            exit 1
+          fi
+          # codesign finds an identity only in a keychain on the search list,
+          # even with --keychain.
+          security list-keychains -d user | xargs security list-keychains -d user -s "$keychain"
+      - name: Sign
+        env:
+          CERT_SHA1: ${{ vars.SIGNING_CERT_SHA1 }}
+          TEAM_ID: ${{ vars.SIGNING_TEAM_ID }}
+        run: |
+          # Naming the team, not the certificate, keeps the Files & Folders grant
+          # when the certificate is renewed. The quotes are part of it: a team ID
+          # can start with a digit.
+          requirement="designated => anchor apple generic and identifier \"$IDENTIFIER\" and certificate leaf[subject.OU] = \"$TEAM_ID\""
+          codesign --force --sign "$CERT_SHA1" --keychain "$KEYCHAIN" \
+            --identifier "$IDENTIFIER" --options runtime --timestamp \
+            --requirements "=$requirement" "$APP"
+          COPYFILE_DISABLE=1 tar -czf "$ASSET" "$APP"
+
+          # Check what a download holds, not what was packed.
+          mkdir check
+          tar -xzf "$ASSET" -C check
+          app="check/$APP"
+          codesign --verify --strict --verbose=2 "$app"
+          actual="$(codesign -d -r - "$app" 2> /dev/null)"
+          if [ "$actual" != "$requirement" ]; then
+            echo "::error::designated requirement is '$actual', expected '$requirement'"
+            exit 1
+          fi
+          codesign -dvv "$app" 2> details
+          grep -q 'flags=0x10000(runtime)' details
+          grep -q '^Timestamp=' details
+          grep -qx "TeamIdentifier=$TEAM_ID" details
+      - name: Delete the signing keychain
+        if: always()
+        run: |
+          if [ -n "${KEYCHAIN:-}" ]; then security delete-keychain "$KEYCHAIN"; fi
+          rm -f "$RUNNER_TEMP/signing.p12"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: ${{ env.ASSET }}
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed
+      - run: sha256sum "$ASSET" > "$ASSET.sha256"
+      # GitHub attests builds only for a public repository on this plan.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: ${{ !github.event.repository.private }}
+        with:
+          subject-path: ${{ env.ASSET }}
+      # An asset a release already holds is never replaced: the upload fails, so
+      # a moved tag can't swap a published bundle.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" "$ASSET.sha256"
+          else
+            gh release create "$TAG" "$ASSET" "$ASSET.sha256" --verify-tag --generate-notes
+          fi

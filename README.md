@@ -159,27 +159,38 @@ apps" under System Settings > Privacy & Security > Files & Folders. A bare
 binary never gets that grant, so sqlite-mcp ships as an app bundle,
 `SQLite MCP.app` (`com.bendrucker.sqlite-mcp`, no Dock icon), run by launchd.
 
-The grant is tied to the bundle's signature, so every build must be signed
-with the same certificate. A build signed ad hoc under the same bundle ID
-turns the grant off for every build, and `make bundle` refuses to sign ad hoc.
-Create a self-signed code-signing certificate named `sqlite-mcp dev` in the
-login keychain once (Keychain Access > Certificate Assistant > Create a
-Certificate, type Code Signing), or set `SIGN_IDENTITY` to another one.
-
-[GoReleaser](https://goreleaser.com/install/) builds and signs the bundle
-(`brew install goreleaser`); `.goreleaser.yaml` holds the steps.
+Write the config first:
 
 ```sh
 mkdir -p ~/.config/sqlite-mcp
 cp examples/config.toml ~/.config/sqlite-mcp/config.toml   # then edit
 cp -R examples/notes ~/.config/sqlite-mcp/notes
-make install     # build, sign, copy to ~/.local/libexec, load the agent
 ```
+
+Then add a [release](https://github.com/bendrucker/sqlite-mcp/releases), which is
+signed with a Developer ID, to your mise config:
+
+```toml
+[tools."github:bendrucker/sqlite-mcp"]
+version = "0.1.0"
+asset_pattern = "sqlite-mcp-darwin-arm64.tar.gz"
+bin_path = "SQLite MCP.app/Contents/MacOS"
+```
+
+Install it and load the agent:
+
+```sh
+mise install
+sqlite-mcp install-agent
+```
+
+`install-agent` points the agent at the binary it runs from and at `-config`. It
+does nothing when that agent is already loaded, so run it after every upgrade.
 
 The agent is socket-activated: launchd creates the socket at login and starts
 the server on the first connection, so a client that connects while it starts
-or restarts waits instead of failing. `sqlite-mcp launchd-plist` writes the
-agent from the config, so the two can't disagree about the socket's path.
+or restarts waits instead of failing. `install-agent` writes the agent from the
+config, so the two can't disagree about the socket's path.
 Started any other way, the server opens the socket itself.
 
 The first run is denied and macOS posts a "Data Access Blocked"
@@ -192,8 +203,31 @@ launchctl kickstart -k gui/$(id -u)/com.bendrucker.sqlite-mcp
 
 Logs go to `~/Library/Logs/sqlite-mcp.log`. Run from a terminal, the
 binary reads with the terminal's grant, not its own, so check access through
-the agent (the `list_databases` tool) rather than `sqlite-mcp check`. `make uninstall` stops the agent
-and removes the bundle; the Files & Folders entry stays until you remove it.
+the agent (the `list_databases` tool) rather than `sqlite-mcp check`.
+
+The grant is tied to the bundle's signature, not its path. It carries over from
+one release to the next, and is turned off when a build with another signature
+runs under the same bundle ID. [docs/releasing.md](docs/releasing.md) covers the
+signing identity and how a release is made.
+
+### From source
+
+`make install` builds and signs the bundle with
+[GoReleaser](https://goreleaser.com/install/), copies it to `~/.local/libexec`
+and points the agent at it. `SIGN_IDENTITY` names the certificate. It defaults to
+a self-signed one called `sqlite-mcp dev`, which you create in Keychain Access
+with Certificate Assistant, type Code Signing.
+
+On a Mac that runs a release, sign with the same Developer ID, or the build
+turns the grant off. `make install` refuses a build that doesn't match the one
+running:
+
+```sh
+SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" make install
+```
+
+`make uninstall` stops the agent and removes this copy. The Files & Folders
+entry stays until you remove it.
 
 ## Development
 

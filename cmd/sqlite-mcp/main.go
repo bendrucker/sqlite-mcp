@@ -8,7 +8,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -44,11 +43,11 @@ func run() error {
 	configPath := flag.String("config", "~/.config/sqlite-mcp/config.toml", "configuration file")
 	allowSameUser := flag.Bool("allow-same-user", false, "on macOS, allow a caller without a requirement, which accepts any process running as this user (unsafe once the server holds privacy grants)")
 	flag.Usage = func() {
-		fmt.Fprintf(flag.CommandLine.Output(), "usage: sqlite-mcp [flags] [serve|check|launchd-plist]\n       sqlite-mcp check-pack [-db path] dir\n\n"+
+		fmt.Fprintf(flag.CommandLine.Output(), "usage: sqlite-mcp [flags] [serve|check|install-agent]\n       sqlite-mcp check-pack [-db path] dir\n\n"+
 			"  serve          listen on the socket launchd passes, or the configured socket (default)\n"+
 			"  check          snapshot every database, print their status and exit\n"+
-			"  launchd-plist  print the launchd agent for this binary and config, creating\n"+
-			"                 the socket's directory and removing a stale socket for launchd\n"+
+			"  install-agent  run this binary with this config as a launchd agent; does nothing\n"+
+			"                 when that agent is already loaded\n"+
 			"  check-pack     apply the view pack in dir to its testdata fixture, or to the\n"+
 			"                 database at -db, and check that requires covers every read\n\n")
 		flag.PrintDefaults()
@@ -70,8 +69,8 @@ func run() error {
 	if err := sandbox.SetHeapLimit(cfg.HeapLimit); err != nil {
 		return err
 	}
-	if flag.Arg(0) == "launchd-plist" {
-		return launchdPlist(os.Stdout, cfg, cfgPath, *allowSameUser)
+	if flag.Arg(0) == "install-agent" {
+		return installAgent(cfg, cfgPath, *allowSameUser)
 	}
 	cat := catalog.New(cfg.Databases)
 	defer cat.Close()
@@ -242,41 +241,58 @@ func listen(path string, check peercheck.Check, onReject func(error)) (ln *peerc
 
 const label = "com.bendrucker.sqlite-mcp"
 
-// launchdPlist writes the agent that runs this binary with this config.
-// launchd creates the socket but not its directory, and won't bind over a
-// socket the server left from running on its own, so it prepares both.
-func launchdPlist(w io.Writer, cfg *config.Config, cfgPath string, allowSameUser bool) error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	if exe, err = filepath.EvalSymlinks(exe); err != nil {
-		return err
-	}
+// installAgent loads the agent that runs this binary with this config.
+func installAgent(cfg *config.Config, cfgPath string, allowSameUser bool) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
-	if err := peercheck.PrepareDir(filepath.Dir(cfg.Socket)); err != nil {
+	exe, err := os.Executable()
+	if err != nil {
 		return err
 	}
-	if fi, err := os.Lstat(cfg.Socket); err == nil && fi.Mode()&os.ModeSocket != 0 {
-		if err := os.Remove(cfg.Socket); err != nil {
-			return err
-		}
+	// A package manager's link to the binary may move to another version.
+	if exe, err = filepath.EvalSymlinks(exe); err != nil {
+		return err
 	}
+	agent := newAgent(exe, home, cfg.Socket, cfgPath, allowSameUser)
+	changed, err := agent.Install(
+		filepath.Join(home, "Library", "LaunchAgents", label+".plist"),
+		func() error { return prepareSocket(cfg.Socket) },
+	)
+	if err != nil {
+		return err
+	}
+	if changed {
+		fmt.Printf("%s now runs %s\nLogs: %s\n", label, exe, agent.Log)
+	}
+	return nil
+}
+
+func newAgent(exe, home, socket, cfgPath string, allowSameUser bool) launchd.Agent {
 	args := []string{"-config", cfgPath}
 	if allowSameUser {
 		args = append(args, "-allow-same-user")
 	}
-	_, err = w.Write(launchd.Agent{
+	return launchd.Agent{
 		Label:   label,
 		Program: exe,
 		Args:    append(args, "serve"),
-		Socket:  cfg.Socket,
+		Socket:  socket,
 		Log:     filepath.Join(home, "Library", "Logs", "sqlite-mcp.log"),
-	}.Plist())
-	return err
+	}
+}
+
+// prepareSocket readies path for launchd, which creates the socket but not its
+// directory, and won't bind over a socket an earlier listener left.
+func prepareSocket(path string) error {
+	if err := peercheck.PrepareDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSocket != 0 {
+		return os.Remove(path)
+	}
+	return nil
 }
 
 // forbidden answers a rejected peer, so its client can tell a refusal from a

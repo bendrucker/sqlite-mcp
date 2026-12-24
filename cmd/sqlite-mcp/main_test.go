@@ -1,12 +1,11 @@
 package main
 
 import (
-	"bytes"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,7 +31,7 @@ func TestPeerCheck(t *testing.T) {
 	}
 }
 
-func TestLaunchdPlist(t *testing.T) {
+func TestPrepareSocket(t *testing.T) {
 	dir, err := os.MkdirTemp("", "lp")
 	if err != nil {
 		t.Fatal(err)
@@ -50,26 +49,22 @@ func TestLaunchdPlist(t *testing.T) {
 	stale.(*net.UnixListener).SetUnlinkOnClose(false)
 	stale.Close()
 
-	var b bytes.Buffer
-	cfg := &config.Config{Socket: socket}
-	if err := launchdPlist(&b, cfg, "/etc/sqlite-mcp.toml", true); err != nil {
+	if err := prepareSocket(socket); err != nil {
 		t.Fatal(err)
-	}
-	for _, want := range []string{
-		"<string>" + socket + "</string>",
-		"<string>/etc/sqlite-mcp.toml</string>\n    <string>-allow-same-user</string>\n    <string>serve</string>",
-		"<key>Sockets</key>",
-	} {
-		if !strings.Contains(b.String(), want) {
-			t.Errorf("plist lacks %q:\n%s", want, b.String())
-		}
 	}
 	if _, err := os.Lstat(socket); err == nil {
 		t.Error("stale socket left in place")
 	}
 
 	os.Chmod(filepath.Dir(socket), 0o755)
-	if err := launchdPlist(io.Discard, cfg, "/etc/sqlite-mcp.toml", false); err == nil || !strings.Contains(err.Error(), "want 0700") {
+	if err := prepareSocket(socket); err == nil || !strings.Contains(err.Error(), "want 0700") {
 		t.Errorf("directory others can read: %v", err)
+	}
+}
+
+func TestNewAgent(t *testing.T) {
+	a := newAgent("/x/sqlite-mcp", "/Users/me", "/s", "/etc/sqlite-mcp.toml", true)
+	if want := []string{"-config", "/etc/sqlite-mcp.toml", "-allow-same-user", "serve"}; !slices.Equal(a.Args, want) {
+		t.Errorf("args %q, want %q", a.Args, want)
 	}
 }

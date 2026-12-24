@@ -1,13 +1,12 @@
 #!/bin/sh
-# Installs the signed bundle to ~/.local/libexec and runs it as a
-# socket-activated launchd agent.
+# Builds the bundle from source, copies it to ~/.local/libexec and runs it as a
+# socket-activated launchd agent, in place of whichever build ran before.
 set -eu
 
 label=com.bendrucker.sqlite-mcp
 config=${CONFIG:-$HOME/.config/sqlite-mcp/config.toml}
 dest="$HOME/.local/libexec/SQLite MCP.app"
 plist=$HOME/Library/LaunchAgents/$label.plist
-log=$HOME/Library/Logs/sqlite-mcp.log
 
 if [ ! -f "$config" ]; then
   echo "install.sh: no config at $config; copy examples/config.toml there first" >&2
@@ -17,24 +16,26 @@ fi
 goreleaser build --snapshot --clean --single-target
 app=$(echo dist/sqlite-mcp_darwin_*/"SQLite MCP.app")
 
+# macOS turns the Files & Folders grant off when a build it doesn't recognize
+# runs under the same bundle ID, and only a person can turn it back on.
+current=$(plutil -extract ProgramArguments.0 raw "$plist" 2>/dev/null || true)
+if [ -e "$current" ] && [ "${NEW_IDENTITY:-}" != 1 ]; then
+  requirement=$(codesign -d -r- "$current" 2>/dev/null | sed -n 's/^designated => //p')
+  if ! codesign --verify -R="$requirement" "$app"; then
+    cat >&2 <<MSG
+install.sh: this build isn't signed like the one that runs now:
+  $current
+  $requirement
+Installing it turns off its access to other apps' data until you turn that back
+on in System Settings. Set SIGN_IDENTITY to the certificate that signed the
+running build, or NEW_IDENTITY=1 to go ahead.
+MSG
+    exit 1
+  fi
+fi
+
 launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-mkdir -p "$(dirname "$dest")" "$(dirname "$plist")" "$(dirname "$log")"
+mkdir -p "$(dirname "$dest")"
 rm -rf "$dest"
 ditto "$app" "$dest"
-
-# The binary writes the plist, so its socket matches the config. launchd owns
-# the socket from here on and starts the server on the first connection.
-"$dest/Contents/MacOS/sqlite-mcp" -config "$config" launchd-plist >"$plist"
-plutil -lint "$plist" >/dev/null
-launchctl bootstrap "gui/$(id -u)" "$plist"
-
-cat <<MSG
-Installed $dest as $label. launchd starts it on the first connection to its
-socket. Logs: $log
-
-The first run is denied access to app containers and posts a "Data Access
-Blocked" notification. Turn on the sqlite-mcp toggles under System Settings >
-Privacy & Security > Files & Folders, then restart it:
-
-  launchctl kickstart -k gui/$(id -u)/$label
-MSG
+"$dest/Contents/MacOS/sqlite-mcp" -config "$config" install-agent
