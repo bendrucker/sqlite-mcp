@@ -76,7 +76,7 @@ func TestCodeRequirement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path, rejected := serve(t, check)
+	path, rejected := serve(t, check.CheckConn)
 
 	t.Run("matching identifier", func(t *testing.T) {
 		if got, want := run(t, signedClient(t, testIdentifier), path), "OK "+testIdentifier; got != want {
@@ -112,13 +112,13 @@ func TestCodeRequirement(t *testing.T) {
 func TestFirstMatchCallers(t *testing.T) {
 	// Two callers distinguished only by signing identifier, as Tailgate and a
 	// second compiled MCP server would be.
-	var rules []Rule
+	var rules []Rule[*net.UnixConn]
 	for _, name := range []string{"first", "second"} {
 		check, err := CodeRequirement(fmt.Sprintf("identifier %q", testIdentifier+"."+name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		rules = append(rules, Rule{Name: name, Check: check})
+		rules = append(rules, Rule[*net.UnixConn]{Name: name, Check: check.CheckConn})
 	}
 	path, rejected := serveReply(t, FirstMatch(rules...), func(p Peer) string { return p.Caller })
 
@@ -142,7 +142,7 @@ func TestCodeRequirementAnchor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path, rejected := serve(t, check)
+	path, rejected := serve(t, check.CheckConn)
 	if got := run(t, signedClient(t, testIdentifier), path); !strings.HasPrefix(got, "ERR") {
 		t.Errorf("got %q, want a rejection", got)
 	}

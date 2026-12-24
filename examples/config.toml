@@ -1,6 +1,7 @@
 # A signed build reads /Library/Application Support/sqlite-mcp/config.toml, which
 # only root may change. See Configuration in the README.
 
+# Optional on macOS, where clients can also connect over XPC.
 socket = "~/.local/state/sqlite-mcp/sqlite-mcp.sock"
 query_log = "~/.local/state/sqlite-mcp/queries.jsonl"
 query_timeout = "5s"

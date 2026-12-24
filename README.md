@@ -119,6 +119,10 @@ out of `list_databases`. The query log records the caller. With no callers, the
 server reads `peer_requirement` (deprecated) as a caller named `default` with
 every database, or makes that caller with no requirement.
 
+On macOS, clients can instead ask for a connection over XPC, where the client
+also checks the server's code signature. The same `[[callers]]` apply. See
+[docs/socket.md](docs/socket.md#connections-over-xpc).
+
 A rejected peer gets `HTTP/1.1 403` once it starts sending, then the
 connection closes. Its request is discarded unparsed. A peer that no longer
 passes when it sends a request gets a 403, and the connection closes.
@@ -204,7 +208,7 @@ The agent is socket-activated: launchd creates the socket at login and starts
 the server on the first connection, so a client that connects while it starts
 or restarts waits instead of failing. `install-agent` writes the agent from the
 config, so the two can't disagree about the socket's path.
-Started any other way, the server opens the socket itself.
+Started any other way, the server opens the socket itself, and serves no XPC.
 
 The first run is denied and macOS posts a "Data Access Blocked"
 notification, which adds sqlite-mcp to Files & Folders. Turn on its toggles

@@ -1,9 +1,10 @@
-# The socket is the interface
+# Connections are the interface
 
-sqlite-mcp is used only over its Unix socket. Other processes, such as Tailgate
-or another MCP server, connect as clients. Each one is matched to a
-`[[callers]]` entry by its code signature and sees only that entry's databases.
-The server is the only process that needs a Files & Folders grant.
+sqlite-mcp is used only over connections to a running server, made through its
+Unix socket or, on macOS, [over XPC](#connections-over-xpc). Other processes,
+such as Tailgate or another MCP server, connect as clients. Each one is matched
+to a `[[callers]]` entry by its code signature and sees only that entry's
+databases. The server is the only process that needs a Files & Folders grant.
 
 ## Components and trust boundaries
 
@@ -37,7 +38,7 @@ flowchart LR
 | Boundary | Enforced by |
 |---|---|
 | Other users | Directory mode 0700, socket mode 0600, peer uid check |
-| Other processes of the same user | Code requirement checked against the peer's audit token, on accept and for each request |
+| Other processes of the same user | Code requirement checked against the peer's audit token, on accept and for each request, or against the XPC message that asks for the connection |
 | Databases a caller may not read | `[[callers]].databases`; the rest answer `unknown_database` |
 | Writes to app data | Queries run on snapshots; the authorizer refuses writes |
 | Remote clients | Tailgate's OAuth; the server sees Tailgate as one caller |
@@ -100,6 +101,47 @@ The rules live in the config. A signed build reads only
 `/Library/Application Support/sqlite-mcp/config.toml` and refuses it, or a notes
 file or pack it names, unless root alone can change them.
 
+## Connections over XPC
+
+On macOS the agent also registers a Mach service, `com.bendrucker.sqlite-mcp`,
+that hands out connections. Both sides check the other's code signature: the
+server matches the client to a caller, and the client names a requirement the
+server has to satisfy.
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant LD as launchd
+  participant S as sqlite-mcp serve
+  C->>LD: XPC message to com.bendrucker.sqlite-mcp, reply wanted
+  LD->>S: start ProgramArguments if it isn't running
+  S->>S: match the message's sender to a caller
+  alt no caller matches
+    S-->>C: error = forbidden
+  else caller matches
+    S->>S: socketpair()
+    S-->>C: fd = one end
+    C->>C: macOS drops a reply from a server that fails the requirement
+    C->>S: HTTP and MCP over the socket, as in the request sequence
+  end
+```
+
+| Message | Contents |
+|---|---|
+| Request | A dictionary. The server ignores its keys |
+| Reply | `fd`, a connected stream socket, or `error`: `forbidden` when no caller matches, `unavailable` when too many connections are waiting |
+
+A connection belongs to the caller that asked for it, so the server doesn't
+check it again for each request. It outlives the XPC connection, and closing it
+is how either side ends it.
+
+`examples/clients/go` has a dialer, `DialXPC`, to copy. The other example
+clients use the socket. On a signed server, the requirement is its designated
+one: `codesign -d -r- "SQLite MCP.app"`.
+
+The socket stays as long as the config has `socket`. Remove it once every client
+uses XPC, then run `install-agent`. Linux has only the socket.
+
 A caller that passes its connected socket to another process with
 `SCM_RIGHTS` passes on its scope. The server can't see that.
 
@@ -124,7 +166,8 @@ sequenceDiagram
 ```
 
 Started any other way, `launch_activate_socket` reports no socket and the server
-listens on the configured `socket`, removing a stale socket file first. The
+listens on the configured `socket`, removing a stale socket file first. It has
+no Mach service then, since only launchd can register one. The
 plist is generated from the config, so the two can't disagree about the path.
 There is no idle exit: a restart would drop the snapshots, and the next query
 would wait for a full copy.
@@ -133,7 +176,7 @@ would wait for a full copy.
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `socket` | path | `~/.local/state/sqlite-mcp/sqlite-mcp.sock` | Its directory must be 0700 |
+| `socket` | path | | Its directory must be 0700. Optional on macOS, where clients can use XPC |
 | `query_timeout` | duration | `5s` | Per call |
 | `max_rows` | int | 200 | Default and ceiling; a call's `max_rows` can only lower it |
 | `max_bytes` | int | 256 KiB | Result size cap |
@@ -185,6 +228,9 @@ for people.
 |---|---|---|
 | Socket missing, or nothing listening | `ENOENT` or `ECONNREFUSED` | not running |
 | Peer matches no caller | HTTP 403, body `forbidden` | not authorized |
+| No agent registered the Mach service | XPC connection invalid | not running |
+| Peer matches no caller over XPC | `error`: `forbidden` | not authorized |
+| Server fails the client's requirement | XPC drops the reply | wrong server |
 
 ## Versioning
 
@@ -207,7 +253,7 @@ runs it for every client on Linux.
 
 | Language | SDK | Socket transport | Concurrency | How a 403 is detected |
 |---|---|---|---|---|
-| Go | `modelcontextprotocol/go-sdk` | `http.Transport` with a Unix `DialContext` | goroutines | a RoundTripper maps 403 to `ErrNotAuthorized` |
+| Go | `modelcontextprotocol/go-sdk` | `http.Transport` with a Unix or XPC `DialContext` | goroutines | a RoundTripper maps 403 to `ErrNotAuthorized` |
 | Python | FastMCP 4 | `httpx2.AsyncHTTPTransport(uds=...)` | asyncio | the transport records the 403 |
 | TypeScript | `@modelcontextprotocol/client` 2 | undici `Agent` on Node 22.19+, `fetch` with `unix` on Bun | promises | `SdkHttpError.status` |
 | Rust | `rmcp` 3.15 | `from_unix_socket_with_config` | tokio; `Client` clones share a session | rmcp's error text, hence `rmcp = "~3.15"` |

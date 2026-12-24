@@ -1,5 +1,5 @@
 // Command sqlite-mcp serves read-only snapshots of local app databases over
-// MCP on a Unix socket.
+// MCP on a Unix socket and, on macOS, over XPC.
 package main
 
 import (
@@ -31,6 +31,7 @@ import (
 	"github.com/bendrucker/sqlite-mcp/internal/rootowned"
 	"github.com/bendrucker/sqlite-mcp/internal/sandbox"
 	"github.com/bendrucker/sqlite-mcp/internal/tools"
+	"github.com/bendrucker/sqlite-mcp/internal/xpc"
 )
 
 func main() {
@@ -93,7 +94,7 @@ func usage() {
 	} else {
 		fmt.Fprint(out, "usage: sqlite-mcp [flags] [serve|check|install-agent]\n       sqlite-mcp check-pack [-db path] dir\n\n")
 	}
-	fmt.Fprint(out, "  serve          listen on the socket launchd passes, or the configured socket (default)\n"+
+	fmt.Fprint(out, "  serve          serve XPC and the socket launchd passes, or the configured socket (default)\n"+
 		"  check          snapshot every database, print their status and exit\n"+
 		"  install-agent  run this binary with this config as a launchd agent; does nothing\n"+
 		"                 when that agent is already loaded\n")
@@ -174,7 +175,7 @@ func checkPack(args []string) error {
 func serve(ctx context.Context, cfg *config.Config, cat *catalog.Catalog, allowSameUser bool) error {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
-	check, err := peerCheck(cfg.Callers, allowSameUser)
+	check, checkMessage, err := peerCheck(cfg.Callers, allowSameUser)
 	if err != nil {
 		return err
 	}
@@ -220,13 +221,22 @@ func serve(ctx context.Context, cfg *config.Config, cat *catalog.Catalog, allowS
 		Logger:                logger,
 	})
 
-	ln, activated, err := listen(cfg.Socket, check, func(err error) {
-		logger.Warn("rejected connection", "error", err)
-	})
-	if err != nil {
-		return fmt.Errorf("listen: %w", err)
+	onReject := func(err error) { logger.Warn("rejected connection", "error", err) }
+	var ln *peercheck.Listener
+	activated := false
+	if cfg.Socket != "" {
+		if ln, activated, err = listen(cfg.Socket, check, onReject); err != nil {
+			return fmt.Errorf("listen: %w", err)
+		}
+		ln.RejectReply = []byte(forbidden)
 	}
-	ln.RejectReply = []byte(forbidden)
+	// launchd registers the Mach service, so only its agent can serve XPC.
+	var xln *xpc.Listener
+	if activated || ln == nil {
+		if xln, err = xpc.Listen(label, checkMessage, onReject); err != nil {
+			return fmt.Errorf("listen: %w", err)
+		}
+	}
 
 	srv := &http.Server{
 		Handler:           withPeer(handler, logger),
@@ -245,8 +255,23 @@ func serve(ctx context.Context, cfg *config.Config, cat *catalog.Catalog, allowS
 	for i, c := range cfg.Callers {
 		callers[i] = c.Name
 	}
-	logger.Info("listening", "socket", cfg.Socket, "launchd", activated, "callers", callers, "version", version())
-	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+	logger.Info("listening", "socket", cfg.Socket, "launchd", activated, "xpc", xln != nil, "callers", callers, "version", version())
+	stopped := make(chan error, 2)
+	if ln != nil {
+		go func() { stopped <- srv.Serve(ln) }()
+	}
+	if xln != nil {
+		go func() {
+			err := srv.Serve(xln)
+			if ln != nil && !errors.Is(err, http.ErrServerClosed) {
+				// An agent installed by an older version has only the socket.
+				logger.Warn("not serving XPC; run install-agent", "error", err)
+				return
+			}
+			stopped <- err
+		}()
+	}
+	if err := <-stopped; !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
@@ -272,7 +297,9 @@ func listen(path string, check peercheck.Check, onReject func(error)) (ln *peerc
 	}
 }
 
-const label = "com.bendrucker.sqlite-mcp"
+// label names the launchd agent and the Mach service it registers. It is a
+// variable so that a test can build a server beside an installed one.
+var label = "com.bendrucker.sqlite-mcp"
 
 // agentArgs are the arguments that start this binary with this config.
 func agentArgs(cfgPath string, allowSameUser bool) []string {
@@ -303,7 +330,12 @@ func installAgent(cfg *config.Config, args []string) error {
 	agent := newAgent(exe, home, cfg.Socket, args)
 	changed, err := agent.Install(
 		filepath.Join(home, "Library", "LaunchAgents", label+".plist"),
-		func() error { return prepareSocket(cfg.Socket) },
+		func() error {
+			if cfg.Socket == "" {
+				return nil
+			}
+			return prepareSocket(cfg.Socket)
+		},
 	)
 	if err != nil {
 		return err
@@ -321,6 +353,8 @@ func newAgent(exe, home, socket string, args []string) launchd.Agent {
 		Args:    args,
 		Socket:  socket,
 		Log:     filepath.Join(home, "Library", "Logs", "sqlite-mcp.log"),
+
+		MachService: label,
 	}
 }
 
@@ -343,12 +377,17 @@ var forbidden = func() string {
 	return fmt.Sprintf("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
 }()
 
-// peerCheck matches each connecting process to the first caller whose
-// requirement it satisfies. On macOS any process running as this user could
-// otherwise use the server's privacy grants, so a caller without a
-// requirement needs -allow-same-user.
-func peerCheck(callers []config.Caller, allowSameUser bool) (peercheck.Check, error) {
-	rules := make([]peercheck.Rule, 0, len(callers))
+// peerCheck returns the checks for socket and XPC clients. Both match a process
+// to the first caller whose requirement it satisfies. On macOS any process
+// running as this user could otherwise use the server's privacy grants, so a
+// caller without a requirement needs -allow-same-user.
+func peerCheck(callers []config.Caller, allowSameUser bool) (peercheck.Check, xpc.Check, error) {
+	conns := make([]peercheck.Rule[*net.UnixConn], 0, len(callers))
+	messages := make([]peercheck.Rule[peercheck.Message], 0, len(callers))
+	add := func(name string, conn peercheck.Check, message xpc.Check) {
+		conns = append(conns, peercheck.Rule[*net.UnixConn]{Name: name, Check: conn})
+		messages = append(messages, peercheck.Rule[peercheck.Message]{Name: name, Check: message})
+	}
 	for _, c := range callers {
 		if c.Requirement == "" {
 			if runtime.GOOS == "darwin" && !allowSameUser {
@@ -356,18 +395,18 @@ func peerCheck(callers []config.Caller, allowSameUser bool) (peercheck.Check, er
 				if !locked {
 					err = fmt.Errorf("%w, or pass -allow-same-user to accept any process running as you", err)
 				}
-				return nil, err
+				return nil, nil, err
 			}
-			rules = append(rules, peercheck.Rule{Name: c.Name, Check: peercheck.SameUser})
+			add(c.Name, peercheck.SameUser, peercheck.SameUserMessage)
 			continue
 		}
-		check, err := peercheck.CodeRequirement(c.Requirement)
+		req, err := peercheck.CodeRequirement(c.Requirement)
 		if err != nil {
-			return nil, fmt.Errorf("caller %q: %w", c.Name, err)
+			return nil, nil, fmt.Errorf("caller %q: %w", c.Name, err)
 		}
-		rules = append(rules, peercheck.Rule{Name: c.Name, Check: check})
+		add(c.Name, req.CheckConn, req.CheckMessage)
 	}
-	return peercheck.FirstMatch(rules...), nil
+	return peercheck.FirstMatch(conns...), peercheck.FirstMatch(messages...), nil
 }
 
 // withPeer passes the verified peer to tool handlers as a header, replacing

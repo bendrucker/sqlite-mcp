@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -163,6 +164,9 @@ func TestLoadErrors(t *testing.T) {
 	}
 	for want, content := range cases {
 		t.Run(want, func(t *testing.T) {
+			if want == "socket is required" && runtime.GOOS == "darwin" {
+				t.Skip("clients can use XPC instead")
+			}
 			p := write(t, t.TempDir(), "config.toml", content)
 			_, err := Load(p)
 			if err == nil || !strings.Contains(err.Error(), want) {

@@ -1,8 +1,8 @@
 # Go example client
 
 A typed wrapper over the official [Go MCP SDK](https://github.com/modelcontextprotocol/go-sdk)
-that talks to a local sqlite-mcp server on its Unix socket. It is example code
-to copy, not a published module.
+that talks to a local sqlite-mcp server on its Unix socket, or on macOS over
+XPC. It is example code to copy, not a published module.
 
 ```go
 import sqlitemcp "github.com/bendrucker/sqlite-mcp/examples/clients/go"
@@ -26,9 +26,18 @@ type task struct {
 tasks, err := sqlitemcp.Scan[task](res)
 ```
 
+Over XPC, the client also says who the server has to be. Use the output of
+`codesign -d -r- "SQLite MCP.app"`:
+
+```go
+c, err := sqlitemcp.ConnectXPC(ctx, sqlitemcp.Service, requirement)
+// errors.Is(err, sqlitemcp.ErrWrongServer): something else has the service name
+```
+
 | Piece | Where |
 |---|---|
 | Socket transport | `Connect`: an `http.Transport` that dials the socket |
+| XPC transport | `ConnectXPC`: the same, with `DialXPC` in `xpc_darwin.go` and `xpc_darwin.c` |
 | 403 from the server | `rejectForbidden` → `ErrNotAuthorized` |
 | Tool error codes | `_meta["com.bendrucker.sqlite-mcp/error"].code` → `*Error` |
 | Large integers | decoded as `json.Number` |

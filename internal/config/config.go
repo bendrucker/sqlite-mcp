@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -17,7 +18,8 @@ import (
 
 // Config is the whole configuration file.
 type Config struct {
-	// Socket is the path of the Unix socket the server listens on.
+	// Socket is the path of the Unix socket the server listens on. It is
+	// optional on macOS, where clients can also connect over XPC.
 	Socket string `toml:"socket"`
 	// QueryLog is the path of the JSON-lines query log. Empty disables it.
 	QueryLog string `toml:"query_log"`
@@ -136,7 +138,7 @@ func LoadChecked(path string, check func(path string) error) (*Config, error) {
 
 func (c *Config) normalize(base string, check func(string) error) error {
 	var errs []error
-	if c.Socket == "" {
+	if c.Socket == "" && runtime.GOOS != "darwin" {
 		errs = append(errs, errors.New("socket is required"))
 	}
 	c.Socket = ExpandHome(c.Socket)

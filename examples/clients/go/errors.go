@@ -2,12 +2,17 @@ package sqlitemcp
 
 import "errors"
 
-// ErrNotRunning means nothing is listening on the socket.
+// ErrNotRunning means nothing is listening on the socket, or no launchd agent
+// registered the Mach service.
 var ErrNotRunning = errors.New("sqlite-mcp is not running")
 
 // ErrNotAuthorized means the server checked this process and matched no
 // caller. Add one for it to the server's config.
 var ErrNotAuthorized = errors.New("sqlite-mcp: this process is not an allowed caller")
+
+// ErrWrongServer means the process that answered over XPC doesn't satisfy the
+// code requirement the client gave.
+var ErrWrongServer = errors.New("sqlite-mcp: the server isn't signed as required")
 
 // Code is a stable error code. New codes may be added; treat an unknown one
 // like CodeInternal.

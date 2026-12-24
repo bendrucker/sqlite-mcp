@@ -11,6 +11,11 @@
     <string>/Users/me/.config/sqlite-mcp/config.toml</string>
     <string>serve</string>
   </array>
+  <key>MachServices</key>
+  <dict>
+    <key>com.bendrucker.sqlite-mcp</key>
+    <true/>
+  </dict>
   <key>Sockets</key>
   <dict>
     <key>Listener</key>

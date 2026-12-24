@@ -140,12 +140,13 @@ func TestRejectReply(t *testing.T) {
 }
 
 func TestFirstMatch(t *testing.T) {
+	type rule = Rule[*net.UnixConn]
 	deny := func(reason string) Check {
 		return func(*net.UnixConn) (Peer, error) { return Peer{}, errors.New(reason) }
 	}
 	accept := func(*net.UnixConn) (Peer, error) { return Peer{UID: 7}, nil }
 
-	p, err := FirstMatch(Rule{"a", deny("no")}, Rule{"b", accept}, Rule{"c", accept})(nil)
+	p, err := FirstMatch(rule{"a", deny("no")}, rule{"b", accept}, rule{"c", accept})(nil)
 	if err != nil || p.Caller != "b" || p.UID != 7 {
 		t.Errorf("got %+v, %v; want caller b", p, err)
 	}
@@ -153,11 +154,11 @@ func TestFirstMatch(t *testing.T) {
 		t.Errorf("String() = %q", p.String())
 	}
 
-	_, err = FirstMatch(Rule{"a", deny("wrong uid")}, Rule{"b", deny("wrong code")})(nil)
+	_, err = FirstMatch(rule{"a", deny("wrong uid")}, rule{"b", deny("wrong code")})(nil)
 	if err == nil || !strings.Contains(err.Error(), "a: wrong uid") || !strings.Contains(err.Error(), "b: wrong code") {
 		t.Errorf("got %v, want both reasons", err)
 	}
-	if _, err := FirstMatch()(nil); err == nil {
+	if _, err := FirstMatch[*net.UnixConn]()(nil); err == nil {
 		t.Error("no rules: want a rejection")
 	}
 }

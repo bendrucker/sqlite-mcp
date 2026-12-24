@@ -1,10 +1,11 @@
-// Package peercheck accepts Unix socket connections only from allowed peers.
+// Package peercheck serves only allowed peers, over a Unix socket or XPC.
 //
 // A socket's file permissions decide who can connect, which on a single-user
 // machine means every process the user runs. The server holds privacy grants
 // that those processes may not have, so each connection's peer is checked on
 // accept, and a rejected connection's input is never parsed. ConnContext and
-// FromContext check it again for each HTTP request.
+// FromContext check it again for each HTTP request. Package xpc checks a peer
+// when it asks for a connection, and hands the connection to that peer.
 package peercheck
 
 import (
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unsafe"
 )
 
 // Peer is a verified connection peer.
@@ -46,20 +48,28 @@ func (p Peer) String() string {
 // Check verifies a connection's peer, returning an error to reject it.
 type Check func(*net.UnixConn) (Peer, error)
 
-// Rule names the peers that pass a check.
-type Rule struct {
-	Name  string
-	Check Check
+// Message is an XPC message and the process that sent it.
+type Message struct {
+	// Object is the xpc_object_t. It is valid only during the check.
+	Object   unsafe.Pointer
+	UID, PID int
 }
 
-// FirstMatch returns a Check that tries rules in order and names the peer
+// Rule names the peers that pass a check. T is what the check looks at: a
+// *net.UnixConn or a Message.
+type Rule[T any] struct {
+	Name  string
+	Check func(T) (Peer, error)
+}
+
+// FirstMatch returns a check that tries rules in order and names the peer
 // after the first that accepts it. A peer no rule accepts is rejected with
 // every rule's reason.
-func FirstMatch(rules ...Rule) Check {
-	return func(c *net.UnixConn) (Peer, error) {
+func FirstMatch[T any](rules ...Rule[T]) func(T) (Peer, error) {
+	return func(from T) (Peer, error) {
 		errs := make([]error, 0, len(rules))
 		for _, r := range rules {
-			p, err := r.Check(c)
+			p, err := r.Check(from)
 			if err == nil {
 				p.Caller = r.Name
 				return p, nil
@@ -187,13 +197,22 @@ func (l *Listener) reject(c *net.UnixConn) {
 // Conn is an accepted connection with its verified peer.
 type Conn struct {
 	*net.UnixConn
-	Peer  Peer
+	Peer Peer
+	// check is nil for a connection made for its peer after the check.
 	check Check
+}
+
+// NewConn returns a connection that was made for peer, which has been checked.
+func NewConn(c *net.UnixConn, peer Peer) *Conn {
+	return &Conn{UnixConn: c, Peer: peer}
 }
 
 // Recheck checks the peer again and returns an error if it is no longer the
 // one that was accepted.
 func (c *Conn) Recheck() (Peer, error) {
+	if c.check == nil {
+		return c.Peer, nil
+	}
 	p, err := c.check(c.UnixConn)
 	if err != nil {
 		return Peer{}, err
@@ -231,10 +250,20 @@ func SameUser(c *net.UnixConn) (Peer, error) {
 	if err != nil {
 		return Peer{}, err
 	}
+	return p, sameUser(p)
+}
+
+// SameUserMessage is SameUser for XPC messages.
+func SameUserMessage(m Message) (Peer, error) {
+	p := Peer{UID: m.UID, PID: m.PID}
+	return p, sameUser(p)
+}
+
+func sameUser(p Peer) error {
 	if p.UID != os.Getuid() {
-		return Peer{}, fmt.Errorf("peer %s is not uid %d", p, os.Getuid())
+		return fmt.Errorf("peer %s is not uid %d", p, os.Getuid())
 	}
-	return p, nil
+	return nil
 }
 
 var errUnsupported = errors.New("peer credentials are not supported on this platform")

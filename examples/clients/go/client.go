@@ -1,6 +1,6 @@
 // Package sqlitemcp is an example client for a local sqlite-mcp server: the
-// official Go MCP SDK on the server's Unix socket, with typed results and
-// errors on top.
+// official Go MCP SDK on the server's Unix socket or an XPC connection, with
+// typed results and errors on top.
 //
 // The server decides what a caller may read from the code-signing identity of
 // the calling process, so a program using this package is checked as itself.
@@ -34,6 +34,9 @@ func DefaultSocket() (string, error) {
 	return filepath.Join(home, ".local", "state", "sqlite-mcp", "sqlite-mcp.sock"), nil
 }
 
+// Service is the Mach service the server's launchd agent registers on macOS.
+const Service = "com.bendrucker.sqlite-mcp"
+
 // Client is a session with one server. It is safe for concurrent use.
 type Client struct {
 	session *mcp.ClientSession
@@ -42,15 +45,31 @@ type Client struct {
 
 // Connect opens a session with the server listening at socket.
 func Connect(ctx context.Context, socket string) (*Client, error) {
-	var d net.Dialer
+	return connect(ctx, func(ctx context.Context) (net.Conn, error) {
+		var d net.Dialer
+		c, err := d.DialContext(ctx, "unix", socket)
+		if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+			return nil, fmt.Errorf("%w at %s: %w", ErrNotRunning, socket, err)
+		}
+		return c, err
+	})
+}
+
+// ConnectXPC opens a session with the server that registered the Mach service,
+// normally [Service]. See [DialXPC] for requirement.
+func ConnectXPC(ctx context.Context, service, requirement string) (*Client, error) {
+	return connect(ctx, func(ctx context.Context) (net.Conn, error) {
+		return DialXPC(ctx, service, requirement)
+	})
+}
+
+func connect(ctx context.Context, dial func(context.Context) (net.Conn, error)) (*Client, error) {
 	ht := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return d.DialContext(ctx, "unix", socket)
-		},
+		DialContext:     func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) },
 		IdleConnTimeout: time.Minute,
 	}
 	transport := &mcp.StreamableClientTransport{
-		// The host is ignored; every request goes to the socket.
+		// The host is ignored; every request goes to the server dial reaches.
 		Endpoint:   "http://sqlite-mcp/mcp",
 		HTTPClient: &http.Client{Transport: rejectForbidden{ht}},
 		// The server sends nothing unprompted.
@@ -61,16 +80,9 @@ func Connect(ctx context.Context, socket string) (*Client, error) {
 	session, err := client.Connect(ctx, transport, nil)
 	if err != nil {
 		ht.CloseIdleConnections()
-		return nil, connectError(socket, err)
+		return nil, err
 	}
 	return &Client{session: session, http: ht}, nil
-}
-
-func connectError(socket string, err error) error {
-	if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
-		return fmt.Errorf("%w at %s: %w", ErrNotRunning, socket, err)
-	}
-	return err
 }
 
 // rejectForbidden turns the 403 the server sends a peer it won't serve into

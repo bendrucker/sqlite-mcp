@@ -9,6 +9,7 @@ package peercheck
 #include <sys/un.h>
 #include <bsm/libbsm.h>
 #include <Security/Security.h>
+#include <xpc/xpc.h>
 
 static int peer_token(int fd, audit_token_t *tok) {
 	socklen_t len = sizeof(*tok);
@@ -26,17 +27,11 @@ static OSStatus make_requirement(const char *text, SecRequirementRef *req) {
 	return st;
 }
 
-// check_peer looks up the running code behind the audit token, checks its
-// signature and the requirement, and copies its signing identifier.
-static OSStatus check_peer(audit_token_t *tok, SecRequirementRef req, char *ident, size_t identlen) {
+// check_code checks running code's signature and the requirement, copies its
+// signing identifier and releases it.
+static OSStatus check_code(SecCodeRef code, SecRequirementRef req, char *ident, size_t identlen) {
 	ident[0] = 0;
-	CFDataRef data = CFDataCreate(NULL, (const UInt8 *)tok, sizeof(*tok));
-	const void *keys[] = { kSecGuestAttributeAudit };
-	const void *vals[] = { data };
-	CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, vals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-	SecCodeRef code = NULL;
-	OSStatus st = SecCodeCopyGuestWithAttributes(NULL, attrs, kSecCSDefaultFlags, &code);
-	if (st == errSecSuccess) st = SecCodeCheckValidity(code, kSecCSDefaultFlags, req);
+	OSStatus st = SecCodeCheckValidity(code, kSecCSDefaultFlags, req);
 	if (st == errSecSuccess) {
 		CFDictionaryRef info = NULL;
 		if (SecCodeCopySigningInformation((SecStaticCodeRef)code, kSecCSSigningInformation, &info) == errSecSuccess && info != NULL) {
@@ -45,10 +40,28 @@ static OSStatus check_peer(audit_token_t *tok, SecRequirementRef req, char *iden
 			CFRelease(info);
 		}
 	}
-	if (code != NULL) CFRelease(code);
+	CFRelease(code);
+	return st;
+}
+
+// check_token checks the running code behind an audit token.
+static OSStatus check_token(audit_token_t *tok, SecRequirementRef req, char *ident, size_t identlen) {
+	CFDataRef data = CFDataCreate(NULL, (const UInt8 *)tok, sizeof(*tok));
+	const void *keys[] = { kSecGuestAttributeAudit };
+	const void *vals[] = { data };
+	CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, vals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	SecCodeRef code = NULL;
+	OSStatus st = SecCodeCopyGuestWithAttributes(NULL, attrs, kSecCSDefaultFlags, &code);
 	CFRelease(attrs);
 	CFRelease(data);
-	return st;
+	return st == errSecSuccess ? check_code(code, req, ident, identlen) : st;
+}
+
+// check_message checks the running code that sent an XPC message.
+static OSStatus check_message(void *msg, SecRequirementRef req, char *ident, size_t identlen) {
+	SecCodeRef code = NULL;
+	OSStatus st = SecCodeCreateWithXPCMessage((xpc_object_t)msg, kSecCSDefaultFlags, &code);
+	return st == errSecSuccess ? check_code(code, req, ident, identlen) : st;
 }
 
 static void sec_error(OSStatus st, char *msg, size_t msglen) {
@@ -66,30 +79,30 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"unsafe"
 )
 
-type requirement struct {
+// Requirement accepts peers running as this user whose code satisfies it. The
+// peer is identified by its audit token, so a reused pid cannot stand in for it.
+type Requirement struct {
 	ref  C.SecRequirementRef
 	text string
 }
 
-// CodeRequirement returns a Check that accepts peers running as this user
-// whose code satisfies text, a code requirement in the language that
-// `codesign -d -r-` prints. The peer is identified by its audit token, so a
-// reused pid cannot stand in for it.
-func CodeRequirement(text string) (Check, error) {
+// CodeRequirement parses a code requirement in the language that
+// `codesign -d -r-` prints.
+func CodeRequirement(text string) (*Requirement, error) {
 	ctext := C.CString(text)
 	defer C.free(unsafe.Pointer(ctext))
-	r := &requirement{text: text}
+	r := &Requirement{text: text}
 	if st := C.make_requirement(ctext, &r.ref); st != 0 {
 		return nil, fmt.Errorf("code requirement %q: %s", text, secError(st))
 	}
-	return r.check, nil
+	return r, nil
 }
 
-func (r *requirement) check(c *net.UnixConn) (Peer, error) {
+// CheckConn checks the process on the other end of c.
+func (r *Requirement) CheckConn(c *net.UnixConn) (Peer, error) {
 	raw, err := c.SyscallConn()
 	if err != nil {
 		return Peer{}, err
@@ -102,12 +115,24 @@ func (r *requirement) check(c *net.UnixConn) (Peer, error) {
 	if rc != 0 {
 		return Peer{}, errors.New("peer audit token unavailable")
 	}
-	p := Peer{UID: int(C.token_euid(&tok)), PID: int(C.token_pid(&tok))}
-	if p.UID != os.Getuid() {
-		return p, fmt.Errorf("peer %s is not uid %d", p, os.Getuid())
+	return r.check(Peer{UID: int(C.token_euid(&tok)), PID: int(C.token_pid(&tok))}, func(ident *C.char, n C.size_t) C.OSStatus {
+		return C.check_token(&tok, r.ref, ident, n)
+	})
+}
+
+// CheckMessage checks the process that sent m.
+func (r *Requirement) CheckMessage(m Message) (Peer, error) {
+	return r.check(Peer{UID: m.UID, PID: m.PID}, func(ident *C.char, n C.size_t) C.OSStatus {
+		return C.check_message(m.Object, r.ref, ident, n)
+	})
+}
+
+func (r *Requirement) check(p Peer, code func(ident *C.char, n C.size_t) C.OSStatus) (Peer, error) {
+	if err := sameUser(p); err != nil {
+		return p, err
 	}
 	var ident [256]C.char
-	if st := C.check_peer(&tok, r.ref, &ident[0], C.size_t(len(ident))); st != 0 {
+	if st := code(&ident[0], C.size_t(len(ident))); st != 0 {
 		return p, fmt.Errorf("peer %s does not satisfy %s: %s", p, r.text, secError(st))
 	}
 	p.Identity = C.GoString(&ident[0])

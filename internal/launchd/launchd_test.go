@@ -19,6 +19,8 @@ func TestPlist(t *testing.T) {
 		Args:    []string{"-config", "/Users/me/.config/sqlite-mcp/config.toml", "serve"},
 		Socket:  "/Users/me/.local/state/sqlite-mcp/sqlite-mcp.sock",
 		Log:     "/Users/me/Library/Logs/sqlite-mcp.log",
+
+		MachService: "com.bendrucker.sqlite-mcp",
 	}.Plist()
 	golden := filepath.Join("testdata", "agent.plist")
 	if *update {
@@ -32,6 +34,13 @@ func TestPlist(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Errorf("plist differs from %s (run with -update):\n%s", golden, got)
+	}
+}
+
+func TestPlistWithoutSocket(t *testing.T) {
+	got := Agent{Label: "x", Program: "/x", MachService: "x", Log: "/l"}.Plist()
+	if bytes.Contains(got, []byte("Sockets")) {
+		t.Errorf("a socket nobody configured:\n%s", got)
 	}
 }
 

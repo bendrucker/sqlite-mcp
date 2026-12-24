@@ -25,14 +25,17 @@ type Agent struct {
 	Label   string
 	Program string
 	Args    []string
-	// Socket is the path launchd creates and listens on.
+	// Socket is the path launchd creates and listens on, if any.
 	Socket string
+	// MachService is the name launchd registers for XPC clients, if any.
+	MachService string
 	// Log receives stdout and stderr.
 	Log string
 }
 
-// Plist renders the agent's property list. launchd starts the program on the
-// first connection to Socket and again after it exits, never at load.
+// Plist renders the agent's property list. launchd starts the program when a
+// client first uses Socket or MachService and again after it exits, never at
+// load.
 func (a Agent) Plist() []byte {
 	var b bytes.Buffer
 	b.WriteString(xml.Header)
@@ -46,16 +49,24 @@ func (a Agent) Plist() []byte {
 		str(&b, 2, s)
 	}
 	b.WriteString("  </array>\n")
-	key(&b, 1, "Sockets")
-	b.WriteString("  <dict>\n")
-	key(&b, 2, SocketName)
-	b.WriteString("    <dict>\n")
-	key(&b, 3, "SockPathName")
-	str(&b, 3, a.Socket)
-	// 0600: only this user can connect. Decimal, as plists have no octal.
-	key(&b, 3, "SockPathMode")
-	b.WriteString("      <integer>" + strconv.Itoa(0o600) + "</integer>\n")
-	b.WriteString("    </dict>\n  </dict>\n")
+	if a.MachService != "" {
+		key(&b, 1, "MachServices")
+		b.WriteString("  <dict>\n")
+		key(&b, 2, a.MachService)
+		b.WriteString("    <true/>\n  </dict>\n")
+	}
+	if a.Socket != "" {
+		key(&b, 1, "Sockets")
+		b.WriteString("  <dict>\n")
+		key(&b, 2, SocketName)
+		b.WriteString("    <dict>\n")
+		key(&b, 3, "SockPathName")
+		str(&b, 3, a.Socket)
+		// 0600: only this user can connect. Decimal, as plists have no octal.
+		key(&b, 3, "SockPathMode")
+		b.WriteString("      <integer>" + strconv.Itoa(0o600) + "</integer>\n")
+		b.WriteString("    </dict>\n  </dict>\n")
+	}
 	// A crash with clients queued would otherwise restart it at once, over
 	// and over.
 	key(&b, 1, "ThrottleInterval")

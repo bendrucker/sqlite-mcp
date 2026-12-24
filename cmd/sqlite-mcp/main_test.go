@@ -14,7 +14,7 @@ import (
 
 func TestPeerCheck(t *testing.T) {
 	sameUser := []config.Caller{{Name: "default", Databases: []string{"*"}}}
-	_, err := peerCheck(sameUser, false)
+	_, _, err := peerCheck(sameUser, false)
 	if runtime.GOOS == "darwin" {
 		if err == nil || !strings.Contains(err.Error(), "no requirement") {
 			t.Errorf("darwin without a requirement: %v", err)
@@ -22,11 +22,11 @@ func TestPeerCheck(t *testing.T) {
 	} else if err != nil {
 		t.Errorf("same-user default: %v", err)
 	}
-	if _, err := peerCheck(sameUser, true); err != nil {
+	if _, _, err := peerCheck(sameUser, true); err != nil {
 		t.Errorf("-allow-same-user: %v", err)
 	}
 	bad := []config.Caller{{Name: "tailgate", Requirement: "identifier (", Databases: []string{"*"}}}
-	if _, err := peerCheck(bad, true); err == nil || !strings.Contains(err.Error(), `caller "tailgate"`) {
+	if _, _, err := peerCheck(bad, true); err == nil || !strings.Contains(err.Error(), `caller "tailgate"`) {
 		t.Errorf("unparseable or unsupported requirement: %v", err)
 	}
 }
