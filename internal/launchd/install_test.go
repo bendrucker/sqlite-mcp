@@ -2,10 +2,12 @@ package launchd
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -111,6 +113,28 @@ func TestInstallStopsWhenPrepareFails(t *testing.T) {
 	}
 }
 
+// serveArg makes this test binary the job launchd runs. launchd moves the
+// socket to its path only once the job takes it, so the job has to be real.
+const serveArg = "serve-for-launchd"
+
+func TestMain(m *testing.M) {
+	if slices.Contains(os.Args, serveArg) {
+		ln, err := Listener()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				os.Exit(1)
+			}
+			c.Close()
+		}
+	}
+	os.Exit(m.Run())
+}
+
 // TestInstallWithLaunchd loads a job under a label of its own, since a fake
 // can't show how launchd treats a replaced job or a socket already in place.
 func TestInstallWithLaunchd(t *testing.T) {
@@ -124,10 +148,13 @@ func TestInstallWithLaunchd(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	agent := Agent{
 		Label:   "com.bendrucker.sqlite-mcp.test." + strconv.Itoa(os.Getpid()),
-		Program: "/bin/sleep",
-		Args:    []string{"60"},
+		Program: exe,
 		Socket:  filepath.Join(dir, "s.sock"),
 		Log:     filepath.Join(dir, "x.log"),
 	}
@@ -146,9 +173,9 @@ func TestInstallWithLaunchd(t *testing.T) {
 		args    []string
 		changed bool
 	}{
-		{"first install", []string{"60"}, true},
-		{"unchanged", []string{"60"}, false},
-		{"replaced while running", []string{"61"}, true},
+		{"first install", []string{serveArg, "first"}, true},
+		{"unchanged", []string{serveArg, "first"}, false},
+		{"replaced while running", []string{serveArg, "second"}, true},
 	} {
 		agent.Args = step.args
 		changed, err := agent.Install(path, prepare)
@@ -158,8 +185,6 @@ func TestInstallWithLaunchd(t *testing.T) {
 		if changed != step.changed {
 			t.Errorf("%s: changed %v, want %v", step.name, changed, step.changed)
 		}
-		// Connecting starts the job, so the next step replaces a running one.
-		// launchd creates the socket shortly after bootstrap returns.
 		c, err := net.Dial("unix", agent.Socket)
 		for deadline := time.Now().Add(5 * time.Second); err != nil && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 			c, err = net.Dial("unix", agent.Socket)
@@ -168,8 +193,8 @@ func TestInstallWithLaunchd(t *testing.T) {
 			t.Fatalf("%s: launchd isn't listening: %v", step.name, err)
 		}
 		c.Close()
-		if out, err := exec.Command("launchctl", "print", target).Output(); err != nil || !strings.Contains(string(out), "\t"+step.args[0]+"\n") {
-			t.Errorf("%s: loaded job lacks argument %s: %v\n%s", step.name, step.args[0], err, out)
+		if out, err := exec.Command("launchctl", "print", target).Output(); err != nil || !strings.Contains(string(out), "\t"+step.args[1]+"\n") {
+			t.Errorf("%s: loaded job lacks argument %s: %v\n%s", step.name, step.args[1], err, out)
 		}
 	}
 }
