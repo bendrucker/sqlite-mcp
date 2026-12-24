@@ -31,7 +31,7 @@ flowchart LR
   script -. "only via an<br/>interpreter entry" .-> sock
   launchd -- "creates at login" --> sock
   sock --> pc --> mcp --> tools --> snap
-  snap -- "backup API copy" --> src
+  snap -- "reads into memory" --> src
 ```
 
 | Boundary | Enforced by |

@@ -53,10 +53,10 @@ without parsing the message. Codes are only added, never repurposed:
 SQLite never opens an app's own files. Even a `mode=ro` open can write: it
 rewrites the shared-memory index (`-shm`), and on a WAL database with no
 index it creates `-shm` and `-wal` beside the database. So each snapshot
-copies the database and its `-wal` or `-journal` into a private temporary
-directory, opens the copy (which replays the WAL or rolls back a hot journal
-there), backs it up into an in-memory database with SQLite's backup API, and
-deletes the copy.
+reads the database into memory, applies the committed pages of its `-wal`, and
+opens that image as an in-memory database. It never writes a copy to disk,
+where any process running as you could read it. A hot `-journal` is rolled
+back in that image.
 
 The copy is checked for consistency. With a WAL, the WAL header must be the
 same before and after: frames appended while copying are harmless, because
@@ -131,7 +131,10 @@ See [examples/config.toml](examples/config.toml). Each database has a `name`, a
 `path` (a glob that must match exactly one file), optional `notes` (markdown,
 relative to the config file), `pack` (a view pack directory), `views` (name to
 SELECT), `refresh` and `refresh_timeout`. `heap_limit` caps the memory SQLite
-uses across all snapshots.
+uses across all snapshots. A refresh also holds the database and its log in the
+server's own memory, outside that cap, until SQLite has loaded them. Sorts and
+temporary tables stay in memory too, so a sort that doesn't fit fails instead of
+using a temporary file. A database over 2 GiB can't be loaded.
 
 ```sh
 sqlite-mcp -config ~/.config/sqlite-mcp/config.toml check   # snapshot everything, print status
