@@ -51,6 +51,11 @@ jobs:
       - run: go vet ./...
       - run: test -z "$(gofmt -l .)"
       - run: go test -race ./...
+      # The build that gets signed. See .goreleaser.yaml.
+      - run: |
+          go build -tags=sqlite_omit_load_extension,locked -o locked ./cmd/sqlite-mcp
+          go test -tags=sqlite_omit_load_extension,locked ./cmd/sqlite-mcp
+          sh scripts/test-locked.sh ./locked
 
   # The tests and the bundle share a job because each job takes a runner.
   macos:

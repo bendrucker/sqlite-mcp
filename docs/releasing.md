@@ -36,6 +36,10 @@ macOS stores the Files & Folders grant against the bundle ID and that requiremen
 
 Turn it back on under System Settings > Privacy & Security > Files & Folders. That needs someone at the Mac: macOS shows no prompt to a launchd agent.
 
+## Locked builds
+
+GoReleaser sets the `locked` build tag, which removes `-config`, `-allow-same-user` and `check-pack` and fixes the config to one only root can change. The grant follows the signature, so every build signed with this identity has it, old versions included. Never sign one without the tag. The `build` job runs [test-locked.sh](../scripts/test-locked.sh) on the bundle to check it.
+
 ## Gatekeeper
 
 Releases aren't notarized. Gatekeeper assesses only files marked `com.apple.quarantine`, which mise, `gh` and `curl` don't set. A browser download is marked and refused. Notarizing would add an App Store Connect key to the secrets here.

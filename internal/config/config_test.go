@@ -50,6 +50,34 @@ items = "SELECT 1"
 	}
 }
 
+func TestLoadChecked(t *testing.T) {
+	dir := t.TempDir()
+	notes := write(t, dir, "notes/app.md", "# App\n")
+	pack := filepath.Dir(write(t, dir, "pack/pack.toml", "not a pack"))
+	p := write(t, dir, "config.toml", `
+socket = "/tmp/x.sock"
+[[databases]]
+name = "app"
+path = "/data/app.db"
+notes = "notes/app.md"
+pack = "pack"
+`)
+	for _, refused := range []string{p, notes, pack} {
+		_, err := LoadChecked(p, func(path string) error {
+			if path == refused {
+				return fmt.Errorf("refused %s", path)
+			}
+			return nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "refused "+refused) {
+			t.Errorf("%s: got %v", refused, err)
+		}
+		if refused == pack && strings.Contains(err.Error(), "pack.toml") {
+			t.Errorf("read the pack before checking it: %v", err)
+		}
+	}
+}
+
 func caller(name, requirement, databases string) string {
 	s := "\n[[callers]]\nname = \"" + name + "\"\n"
 	if requirement != "" {

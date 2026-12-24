@@ -4,12 +4,12 @@
 set -eu
 
 label=com.bendrucker.sqlite-mcp
-config=${CONFIG:-$HOME/.config/sqlite-mcp/config.toml}
+config="/Library/Application Support/sqlite-mcp/config.toml"
 dest="$HOME/.local/libexec/SQLite MCP.app"
 plist=$HOME/Library/LaunchAgents/$label.plist
 
 if [ ! -f "$config" ]; then
-  echo "install.sh: no config at $config; copy examples/config.toml there first" >&2
+  echo "install.sh: no config at $config; see Install on macOS in the README" >&2
   exit 1
 fi
 
@@ -38,4 +38,4 @@ launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
 mkdir -p "$(dirname "$dest")"
 rm -rf "$dest"
 ditto "$app" "$dest"
-"$dest/Contents/MacOS/sqlite-mcp" -config "$config" install-agent
+"$dest/Contents/MacOS/sqlite-mcp" install-agent

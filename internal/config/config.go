@@ -111,6 +111,15 @@ var identifier = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 // Load reads and validates the file at path. It does not touch the databases.
 func Load(path string) (*Config, error) {
+	return LoadChecked(path, func(string) error { return nil })
+}
+
+// LoadChecked is Load with a check that the config file, and each notes file
+// and pack it names, has to pass before it is read.
+func LoadChecked(path string, check func(path string) error) (*Config, error) {
+	if err := check(path); err != nil {
+		return nil, err
+	}
 	var c Config
 	md, err := toml.DecodeFile(path, &c)
 	if err != nil {
@@ -119,13 +128,13 @@ func Load(path string) (*Config, error) {
 	if undecoded := md.Undecoded(); len(undecoded) > 0 {
 		return nil, fmt.Errorf("unknown keys: %v", undecoded)
 	}
-	if err := c.normalize(filepath.Dir(path)); err != nil {
+	if err := c.normalize(filepath.Dir(path), check); err != nil {
 		return nil, err
 	}
 	return &c, nil
 }
 
-func (c *Config) normalize(base string) error {
+func (c *Config) normalize(base string, check func(string) error) error {
 	var errs []error
 	if c.Socket == "" {
 		errs = append(errs, errors.New("socket is required"))
@@ -175,7 +184,11 @@ func (c *Config) normalize(base string) error {
 		}
 		if d.Notes != "" {
 			p := relative(base, d.Notes)
-			b, err := os.ReadFile(p)
+			var b []byte
+			err := check(p)
+			if err == nil {
+				b, err = os.ReadFile(p)
+			}
 			if err != nil {
 				errs = append(errs, fmt.Errorf("database %q: notes: %w", d.Name, err))
 			}
@@ -184,6 +197,10 @@ func (c *Config) normalize(base string) error {
 		}
 		if d.Pack != "" {
 			d.Pack = relative(base, d.Pack)
+			if err := check(d.Pack); err != nil {
+				errs = append(errs, fmt.Errorf("database %q: pack: %w", d.Name, err))
+				continue
+			}
 			p, err := pack.Load(d.Pack)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("database %q: %w", d.Name, err))

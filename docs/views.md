@@ -19,7 +19,7 @@ The server is general purpose. It sits under workflows and applications that wer
 [[databases]]
 name = "inventory"
 path = "~/Library/Containers/com.example.inventory/Data/app.db"
-pack = "~/src/inventory-pack"   # relative paths resolve against the config file
+pack = "inventory-pack"   # relative paths resolve against the config file
 
 [databases.views]
 low_stock = "SELECT * FROM items WHERE count < 5"
@@ -74,6 +74,8 @@ sqlite-mcp check-pack path/to/pack                 # against testdata/schema.sql
 sqlite-mcp check-pack -db path/to/app.db path/to/pack
 ```
 
+Signed builds don't have `check-pack`. Use one from `make build` or `go build -tags=sqlite_omit_load_extension ./cmd/sqlite-mcp`.
+
 `check-pack` builds a database from the fixture (or snapshots `-db`, copying it like the server does), applies the pack exactly as the server would, and prints the pack's status as JSON. It then creates the views on a second snapshot with an authorizer that records every column of `main` that `match` and the views read. SQLite reports a read through a view as a read of the table beneath it, so views built on other views resolve to base columns. A read that `requires` doesn't list fails the check; a required column nothing reads is reported as `unread_requires` but passes. It exits non-zero if the pack fails, so a pack's own repository can run it in CI.
 
 `testdata/schema.sql` is the app's schema, from a real database (`sqlite3 app.db .schema`), plus only the rows `match` reads. `seed.sql` holds synthetic rows that exercise decoding. Neither should hold anyone's data.
@@ -92,7 +94,7 @@ Materialization copies rows into memory, and an app's data grows after a pack wa
 
 ## Setup and the trust boundary
 
-A pack directory is trusted like the config file: whoever can write it decides what every snapshot runs and materializes. Keep it writable only by you. Setup runs that SQL under tighter limits than a caller gets, so a mistake in a pack, or a pack that doesn't fit the database, can't do more than fail:
+A pack directory is trusted like the config file: whoever can write it decides what every snapshot runs and materializes. A signed build refuses a pack that anyone but root can change. Setup runs that SQL under tighter limits than a caller gets, so a mistake in a pack, or a pack that doesn't fit the database, can't do more than fail:
 
 1. Limits (no attached databases, 16 MB strings and blobs, 100 KB statements) and `trusted_schema=OFF`.
 2. A setup authorizer. It allows what the query authorizer allows (`SELECT`, reads, recursive CTEs, the function allowlist, schema pragmas), plus savepoints; creating or dropping the one temp view or table being set up, by name; `INSERT`, `UPDATE` and `DELETE` on the temp schema, which creating temp objects takes; and one pragma, `query_only=ON`. Nothing in `main` can be written, nothing can be attached, and a second statement stacked in a view file can't create anything else.

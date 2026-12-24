@@ -92,8 +92,13 @@ flowchart TD
 ```
 
 On Linux only the uid check runs (`SO_PEERCRED`). A caller without a
-`requirement` matches any process of the same user, so the server refuses one
-unless `-allow-same-user` is passed, and it must come last.
+`requirement` matches any process of the same user, so on macOS the server
+refuses one unless an unsigned build is passed `-allow-same-user`, and it must
+come last.
+
+The rules live in the config. A signed build reads only
+`/Library/Application Support/sqlite-mcp/config.toml` and refuses it, or a notes
+file or pack it names, unless root alone can change them.
 
 A caller that passes its connected socket to another process with
 `SCM_RIGHTS` passes on its scope. The server can't see that.
@@ -134,7 +139,7 @@ would wait for a full copy.
 | `max_bytes` | int | 256 KiB | Result size cap |
 | `query_log` | path | none | Records the caller of each query |
 | `[[callers]].name` | string | | Shown in the server log and query log |
-| `[[callers]].requirement` | code requirement | | Usually from `codesign -d -r- <client>`; unset only with `-allow-same-user` |
+| `[[callers]].requirement` | code requirement | | Usually from `codesign -d -r- <client>`; unset only with `-allow-same-user`, which signed builds don't have |
 | `[[callers]].databases` | list | | Database names, or `["*"]` |
 | `peer_requirement` | code requirement | | Deprecated; read as a caller named `default` with every database |
 
