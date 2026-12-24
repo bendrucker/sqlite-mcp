@@ -250,6 +250,14 @@ make check   # vet, gofmt, go test -race
 make build   # bin/sqlite-mcp
 ```
 
+Code that parses, matches, or limits outside input needs a property as well as
+examples. SQL, config, packs, names, and result sizes have theirs in each
+package's `property_test.go`. They use [Hegel](https://pkg.go.dev/hegel.dev/go/hegel),
+a test-only dependency with its engine embedded in the Go module, and run with
+`go test`. Hegel tries new cases on every local run and saves failures in
+`.hegel`. With `CI=true` it uses a fixed seed, so CI repeats the same cases.
+The tests don't run on Intel Macs, which Hegel doesn't support.
+
 The Makefile sets `GOFLAGS=-tags=sqlite_omit_load_extension`. Running `go`
 directly, or in an editor, needs the same tag:
 
