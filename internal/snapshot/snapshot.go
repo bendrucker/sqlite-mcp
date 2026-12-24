@@ -229,9 +229,14 @@ func readFile(ctx context.Context, path string, limit int64) ([]byte, error) {
 	return b[:n], nil
 }
 
-// openRegular opens a regular file for reading. It doesn't block on a FIFO.
+// openRegular opens a regular file for reading. It doesn't block on a FIFO or
+// follow symlinks: SQLite keeps a database's log beside the real file, so a copy
+// made through a link would miss it, and could be of a file config doesn't name.
 func openRegular(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(realRoot(path), os.O_RDONLY|syscall.O_NONBLOCK|noLinks, 0)
+	if errors.Is(err, syscall.ELOOP) {
+		return nil, fmt.Errorf("%s goes through a symlink: configure the real path", path)
+	}
 	if err != nil {
 		return nil, err
 	}
