@@ -101,11 +101,11 @@ A caller that passes its connected socket to another process with
 
 ```mermaid
 sequenceDiagram
-  participant I as install.sh
+  participant I as sqlite-mcp install-agent
   participant LD as launchd
   participant C as Client
   participant S as sqlite-mcp serve
-  I->>I: sqlite-mcp launchd-plist > agent plist
+  I->>I: write the agent plist from the config
   I->>LD: launchctl bootstrap gui/UID
   LD->>LD: create socket from Sockets.Listener, mode 0600
   C->>LD: connect

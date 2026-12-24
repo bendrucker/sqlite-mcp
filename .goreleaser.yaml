@@ -1,12 +1,13 @@
 # yaml-language-server: $schema=https://goreleaser.com/static/schema.json
 #
 # Builds "SQLite MCP.app" and signs it. `make bundle` runs this for the host
-# architecture; CI builds both.
+# architecture; CI builds both. .github/workflows/release.yml runs it for a tag
+# and replaces the signature with the Developer ID one. See docs/releasing.md.
 #
 # macOS grants access to app containers per app bundle, and keys the grant to
-# the bundle's signature. Every build must be signed with the same certificate:
-# a build signed ad hoc under the same bundle ID silently turns the grant off,
-# for the certificate-signed build too. SIGN_IDENTITY names the certificate.
+# the bundle's signature. A build with another signature under the same bundle ID
+# silently turns the grant off, for the build that held it too. SIGN_IDENTITY
+# names the certificate.
 version: 2
 
 project_name: sqlite-mcp
@@ -40,6 +41,8 @@ builds:
     hooks:
       post:
         - cp packaging/Info.plist "{{ dir (dir .Path) }}/Info.plist"
+        - plutil -replace CFBundleShortVersionString -string "{{ .Major }}.{{ .Minor }}.{{ .Patch }}" "{{ dir (dir .Path) }}/Info.plist"
+        - plutil -replace CFBundleVersion -string "{{ .Major }}.{{ .Minor }}.{{ .Patch }}" "{{ dir (dir .Path) }}/Info.plist"
         - plutil -lint "{{ dir (dir .Path) }}/Info.plist"
         # The hardened runtime stops other processes from injecting code into
         # the signed binary to borrow its grant.
@@ -49,7 +52,6 @@ builds:
           "{{ dir (dir (dir .Path)) }}"
         - codesign --verify --strict "{{ dir (dir (dir .Path)) }}"
 
-# Releases stay off: CI has no certificate to sign with, and an ad hoc bundle
-# would turn off the grant on any Mac that runs it.
+# The release workflow publishes, from a job that can't reach the signing key.
 release:
   disable: true
