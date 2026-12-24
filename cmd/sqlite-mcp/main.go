@@ -230,9 +230,8 @@ func serve(ctx context.Context, cfg *config.Config, cat *catalog.Catalog, allowS
 		}
 		ln.RejectReply = []byte(forbidden)
 	}
-	// launchd registers the Mach service, so only its agent can serve XPC.
 	var xln *xpc.Listener
-	if activated || ln == nil {
+	if runtime.GOOS == "darwin" {
 		if xln, err = xpc.Listen(label, checkMessage, onReject); err != nil {
 			return fmt.Errorf("listen: %w", err)
 		}
@@ -255,7 +254,7 @@ func serve(ctx context.Context, cfg *config.Config, cat *catalog.Catalog, allowS
 	for i, c := range cfg.Callers {
 		callers[i] = c.Name
 	}
-	logger.Info("listening", "socket", cfg.Socket, "launchd", activated, "xpc", xln != nil, "callers", callers, "version", version())
+	logger.Info("listening", "socket", cfg.Socket, "launchd", activated, "callers", callers, "version", version())
 	stopped := make(chan error, 2)
 	if ln != nil {
 		go func() { stopped <- srv.Serve(ln) }()
@@ -264,8 +263,8 @@ func serve(ctx context.Context, cfg *config.Config, cat *catalog.Catalog, allowS
 		go func() {
 			err := srv.Serve(xln)
 			if ln != nil && !errors.Is(err, http.ErrServerClosed) {
-				// An agent installed by an older version has only the socket.
-				logger.Warn("not serving XPC; run install-agent", "error", err)
+				// Only the agent that install-agent loads has the Mach service.
+				logger.Warn("not serving XPC", "error", err)
 				return
 			}
 			stopped <- err

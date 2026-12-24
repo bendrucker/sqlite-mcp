@@ -8,6 +8,7 @@
 package xpc
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"sync"
@@ -37,6 +38,9 @@ type Listener struct {
 	stop     sync.Once
 	err      error
 	cancel   func()
+
+	// mu keeps connect from adding to conns once done is closed.
+	mu sync.RWMutex
 }
 
 func newListener(service string, check Check, onReject func(error)) *Listener {
@@ -69,8 +73,13 @@ func (l *Listener) Close() error {
 func (l *Listener) fail(err error) {
 	l.stop.Do(func() {
 		l.err = err
+		l.mu.Lock()
+		defer l.mu.Unlock()
 		close(l.done)
 		l.cancel()
+		for len(l.conns) > 0 {
+			(<-l.conns).Close()
+		}
 	})
 }
 
@@ -92,16 +101,35 @@ func (l *Listener) connect(m peercheck.Message) (client *os.File, refusal string
 		}
 		return nil, forbidden
 	}
+	client, err = l.handOut(peer)
+	if err != nil {
+		if l.onReject != nil {
+			l.onReject(fmt.Errorf("%s: %w", peer, err))
+		}
+		return nil, unavailable
+	}
+	return client, ""
+}
+
+func (l *Listener) handOut(peer peercheck.Peer) (*os.File, error) {
 	server, client, err := socketPair()
 	if err != nil {
-		return nil, unavailable
+		return nil, err
 	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
 	select {
-	case l.conns <- peercheck.NewConn(server, peer):
-		return client, ""
+	case <-l.done:
+		err = net.ErrClosed
 	default:
-		server.Close()
-		client.Close()
-		return nil, unavailable
+		select {
+		case l.conns <- peercheck.NewConn(server, peer):
+			return client, nil
+		default:
+			err = fmt.Errorf("%d connections are waiting", backlog)
+		}
 	}
+	server.Close()
+	client.Close()
+	return nil, err
 }

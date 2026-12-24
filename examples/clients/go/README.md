@@ -26,8 +26,8 @@ type task struct {
 tasks, err := sqlitemcp.Scan[task](res)
 ```
 
-Over XPC, the client also says who the server has to be. Use the output of
-`codesign -d -r- "SQLite MCP.app"`:
+Over XPC, the client also says who the server has to be. Use what
+`codesign -d -r- "SQLite MCP.app"` prints after `designated =>`:
 
 ```go
 c, err := sqlitemcp.ConnectXPC(ctx, sqlitemcp.Service, requirement)

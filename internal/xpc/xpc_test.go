@@ -102,10 +102,18 @@ func TestConnectBacklogFull(t *testing.T) {
 
 func TestFail(t *testing.T) {
 	l := newListener("test", allow, nil)
+	waiting, _ := l.connect(peercheck.Message{})
+	defer waiting.Close()
 	first := errors.New("first")
 	l.fail(first)
 	l.Close()
 	if _, err := l.Accept(); err != first {
 		t.Errorf("got %v", err)
+	}
+	if _, err := waiting.Read(make([]byte, 1)); err != io.EOF {
+		t.Errorf("a connection nobody accepted: got %v, want EOF", err)
+	}
+	if f, refusal := l.connect(peercheck.Message{}); f != nil || refusal != unavailable {
+		t.Errorf("after Close: got %v, %q", f, refusal)
 	}
 }

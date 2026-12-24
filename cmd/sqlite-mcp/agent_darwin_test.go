@@ -58,7 +58,7 @@ func TestAgent(t *testing.T) {
 		}
 		defer c.Close()
 		dbs, err := c.ListDatabases(ctx)
-		if err == nil && len(dbs) != 1 {
+		if err == nil && (len(dbs) != 1 || dbs[0].Error != "") {
 			err = fmt.Errorf("databases: %+v", dbs)
 		}
 		return err

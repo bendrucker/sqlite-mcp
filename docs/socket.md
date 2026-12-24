@@ -101,6 +101,9 @@ The rules live in the config. A signed build reads only
 `/Library/Application Support/sqlite-mcp/config.toml` and refuses it, or a notes
 file or pack it names, unless root alone can change them.
 
+A caller that passes its connected socket to another process with
+`SCM_RIGHTS` passes on its scope. The server can't see that.
+
 ## Connections over XPC
 
 On macOS the agent also registers a Mach service, `com.bendrucker.sqlite-mcp`,
@@ -129,21 +132,18 @@ sequenceDiagram
 | Message | Contents |
 |---|---|
 | Request | A dictionary. The server ignores its keys |
-| Reply | `fd`, a connected stream socket, or `error`: `forbidden` when no caller matches, `unavailable` when too many connections are waiting |
+| Reply | `fd`, a connected stream socket, or `error`: `forbidden` when no caller matches, `unavailable` when the server is stopping or can't take more connections |
 
 A connection belongs to the caller that asked for it, so the server doesn't
 check it again for each request. It outlives the XPC connection, and closing it
 is how either side ends it.
 
 `examples/clients/go` has a dialer, `DialXPC`, to copy. The other example
-clients use the socket. On a signed server, the requirement is its designated
-one: `codesign -d -r- "SQLite MCP.app"`.
+clients use the socket. For the requirement, use the server's designated one:
+what `codesign -d -r- "SQLite MCP.app"` prints after `designated =>`.
 
 The socket stays as long as the config has `socket`. Remove it once every client
 uses XPC, then run `install-agent`. Linux has only the socket.
-
-A caller that passes its connected socket to another process with
-`SCM_RIGHTS` passes on its scope. The server can't see that.
 
 ## launchd activation
 
