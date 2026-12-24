@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeLaunchctl puts a launchctl on PATH that records its calls and keeps
@@ -158,7 +159,11 @@ func TestInstallWithLaunchd(t *testing.T) {
 			t.Errorf("%s: changed %v, want %v", step.name, changed, step.changed)
 		}
 		// Connecting starts the job, so the next step replaces a running one.
+		// launchd creates the socket shortly after bootstrap returns.
 		c, err := net.Dial("unix", agent.Socket)
+		for deadline := time.Now().Add(5 * time.Second); err != nil && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			c, err = net.Dial("unix", agent.Socket)
+		}
 		if err != nil {
 			t.Fatalf("%s: launchd isn't listening: %v", step.name, err)
 		}
