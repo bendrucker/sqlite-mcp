@@ -53,10 +53,11 @@ without parsing the message. Codes are only added, never repurposed:
 SQLite never opens an app's own files. Even a `mode=ro` open can write: it
 rewrites the shared-memory index (`-shm`), and on a WAL database with no
 index it creates `-shm` and `-wal` beside the database. So each snapshot
-copies the database and its `-wal` or `-journal` into a private temporary
-directory, opens the copy (which replays the WAL or rolls back a hot journal
-there), backs it up into an in-memory database with SQLite's backup API, and
-deletes the copy.
+reads the database into memory, applies the committed pages of its `-wal`, and
+opens that image as an in-memory database. It never writes a copy to disk,
+where any process running as you could read it. A hot `-journal` is rolled
+back in that image. One that belongs to a transaction over several databases is
+refused until its app finishes it.
 
 The copy is checked for consistency. With a WAL, the WAL header must be the
 same before and after: frames appended while copying are harmless, because
