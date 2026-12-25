@@ -1,13 +1,13 @@
 # sqlite-mcp: implementation plan
 
-Phase 1 (the OS-agnostic core) is built in this repository. The architecture notes and the review it draws on are not checked in.
+Phase 1 (the core) is built in this repository. The architecture notes and the review it draws on are not checked in.
 
 ## Settled
 
-- Dedicated Go server, not part of Tailgate. Core is OS-agnostic; macOS specifics (signing, TCC, launchd, peer check) live behind build tags and packaging. No Linux work beyond keeping it compiling.
+- Dedicated Go server, not part of Tailgate. macOS only. The core still compiles on Linux, only so that its tests can run there.
 - Read-only over in-memory snapshots, one connection per database, no cross-database joins, `ATTACH` disabled.
 - Driver: mattn/go-sqlite3 (cgo), built with `sqlite_omit_load_extension`.
-- Transport: MCP streamable HTTP on a Unix socket in a 0700 directory. Callers are checked on accept: uid on Linux, code-signing requirement on the audit token on macOS.
+- Transport: MCP streamable HTTP on a Unix socket in a 0700 directory. Callers are checked on accept: uid, and code-signing requirement on the audit token.
 - Things: the existing TypeScript Things MCP keeps the writes; this server serves the Things database read-only (option A).
 - No Full Disk Access (Ben, Dec 12, following Fable's review). Access comes from the narrowest grant that reaches the two app folders: the per-app "access data from other apps" permission, or a 27.3 folder-scoped grant. If neither reaches them, stop and rethink rather than fall back to FDA. The authorizer and the peer check still get full escape tests.
 - Repository: new `bendrucker/sqlite-mcp` (Ben, Dec 12).
@@ -31,7 +31,7 @@ Spike 2 is now the gate. Without FDA, the build needs one of these to work for t
 
 Exit: a short note per spike with what worked, written to the repo's docs.
 
-## Phase 1: core (OS-agnostic)
+## Phase 1: core
 
 Packages:
 - `config`: TOML. Per database: `name`, `path` (glob; error if it matches zero or more than one file), `notes` (markdown path), `views` (name to SQL, Datasette-metadata style), `refresh` (min interval).

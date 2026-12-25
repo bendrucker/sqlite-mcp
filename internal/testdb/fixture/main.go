@@ -1,5 +1,5 @@
-// Command fixture writes a fixture database at each path given, for the
-// client conformance tests in clients/.
+// Command fixture writes a fixture database at each path given, for
+// scripts/test-locked.sh.
 package main
 
 import (

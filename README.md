@@ -1,9 +1,9 @@
 # sqlite-mcp
 
-A read-only MCP server for the SQLite databases that local apps keep, such as
-MyStuff2 Pro. It serves one generic SQL interface rather than
-app-specific tools: an agent lists the databases, reads their schema and notes,
-and runs SELECTs.
+A read-only MCP server for the SQLite databases that Mac apps keep, such as
+MyStuff2 Pro. It runs on macOS only. It serves one generic SQL interface rather
+than app-specific tools: an agent lists the databases, reads their schema and
+notes, and runs SELECTs.
 
 Not every app wants this. Things asks tools not to read its database, even
 read-only, and ships its own MCP server, so this server leaves Things out.
@@ -101,15 +101,15 @@ The socket lives in a directory the server creates with mode 0700 and refuses
 to use if anyone else can read it. Each connection's peer is checked on accept,
 before any request is read, and again for each request:
 
-- **Linux:** the peer's uid (`SO_PEERCRED`) must match the server's.
-- **macOS:** the peer must run as the server's user, and the code behind its
-  audit token (`LOCAL_PEERTOKEN`) must satisfy a caller's `requirement`,
-  normally a client's designated requirement (`codesign -d -r- /path/to/tailgate`).
-  A uid check alone is not enough there: the server will hold a privacy grant
-  that other processes running as you do not, so letting any of them connect
-  would hand that grant to all of them. The server refuses to start with a
-  caller that has no `requirement`, unless an unsigned build is passed
-  `-allow-same-user`.
+- It must run as the server's user.
+- The code behind its audit token (`LOCAL_PEERTOKEN`) must satisfy a caller's
+  `requirement`, normally a client's designated requirement
+  (`codesign -d -r- /path/to/tailgate`).
+
+A uid check alone is not enough: the server will hold a privacy grant that other
+processes running as you do not, so letting any of them connect would hand that
+grant to all of them. The server refuses to start with a caller that has no
+`requirement`, unless an unsigned build is passed `-allow-same-user`.
 
 Each `[[callers]]` entry names a client, its `requirement` and the
 `databases` it can use (`["*"]` for all). A peer is matched to the first
@@ -164,7 +164,7 @@ column conventions packs follow; [examples/pack](examples/pack) is a small one.
 
 Each tool call is logged as one JSON line to `query_log`, rotated at 10 MB.
 
-## Install on macOS
+## Install
 
 macOS gates other apps' containers behind a per-app grant, "data from other
 apps" under System Settings > Privacy & Security > Files & Folders. A bare
@@ -256,3 +256,6 @@ directly, or in an editor, needs the same tag:
 ```sh
 export GOFLAGS=-tags=sqlite_omit_load_extension
 ```
+
+The tests also run on Linux, where CI answers fastest. Don't run the server
+there: a Linux build checks only a peer's uid.
