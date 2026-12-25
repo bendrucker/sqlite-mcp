@@ -237,8 +237,6 @@ func SameUser(c *net.UnixConn) (Peer, error) {
 	return p, nil
 }
 
-var errUnsupported = errors.New("peer credentials are not supported on this platform")
-
 // launchdBindPath reports whether addr is where launchd first binds a socket
 // it activates: /var/run/com.apple.launchd.XXXXXXXXXX/<socket key>.
 func launchdBindPath(addr string) bool {

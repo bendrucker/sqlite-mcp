@@ -1,5 +1,3 @@
-//go:build unix
-
 // Package rootowned checks that only root can change a file.
 package rootowned
 

@@ -12,10 +12,9 @@ env:
   GOFLAGS: -tags=sqlite_omit_load_extension
 
 jobs:
-  # macOS runners are scarce, so a pull request that changes only docs, the
-  # Python, Rust and TypeScript clients, or other workflows skips them. A push
-  # to main repeats what its pull request ran, so there macOS runs only to save
-  # a cache for new modules.
+  # macOS runners are scarce, so a pull request that changes only docs or
+  # other workflows skips them. A push to main repeats what its pull request
+  # ran, so there macOS runs only to save a cache for new modules.
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -36,11 +35,13 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             if grep -qE '^go\.(mod|sum)$' <<< "$changed"; then macos=true; fi
           elif grep -qE '^\.github/workflows/ci\.yml$' <<< "$changed" ||
-            grep -qvE '\.md$|^docs/|^\.github/|^examples/clients/(python|rust|typescript)/' <<< "$changed"; then
+            grep -qvE '\.md$|^docs/|^\.github/' <<< "$changed"; then
             macos=true
           fi
           echo "macos=$macos" >> "$GITHUB_OUTPUT"
 
+  # The server is for macOS only, but most of its tests run anywhere, and Linux
+  # runners are free sooner.
   test:
     runs-on: ubuntu-latest
     steps:
@@ -83,41 +84,3 @@ jobs:
         env:
           SIGN_IDENTITY: "-"
           ALLOW_ADHOC: "1"
-
-  examples:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-          cache: pip
-          cache-dependency-path: examples/clients/python/requirements.txt
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: examples/clients/typescript/package-lock.json
-      - uses: oven-sh/setup-bun@v2
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: examples/clients/rust
-      - run: pip install -r examples/clients/python/requirements.txt
-      - working-directory: examples/clients/typescript
-        run: npm ci && npm run typecheck
-      - working-directory: examples/clients/rust
-        run: cargo fmt --check && cargo clippy --all-targets -- -D warnings
-      - name: Python
-        run: sh examples/clients/conformance.sh sh -c 'cd examples/clients/python && python -m unittest -v'
-      - name: TypeScript on Node
-        run: sh examples/clients/conformance.sh sh -c 'cd examples/clients/typescript && node --test'
-      - name: TypeScript on Bun
-        run: sh examples/clients/conformance.sh sh -c 'cd examples/clients/typescript && bun test'
-      - name: Rust
-        run: sh examples/clients/conformance.sh sh -c 'cd examples/clients/rust && cargo test -- --include-ignored'

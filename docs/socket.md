@@ -91,10 +91,9 @@ flowchart TD
   M --> G[serve with that caller's databases]
 ```
 
-On Linux only the uid check runs (`SO_PEERCRED`). A caller without a
-`requirement` matches any process of the same user, so on macOS the server
-refuses one unless an unsigned build is passed `-allow-same-user`, and it must
-come last.
+A caller without a `requirement` matches any process of the same user, so the
+server refuses one unless an unsigned build is passed `-allow-same-user`, and it
+must come last.
 
 The rules live in the config. A signed build reads only
 `/Library/Application Support/sqlite-mcp/config.toml` and refuses it, or a notes
@@ -181,10 +180,10 @@ for people.
 | `invalid_argument` | An argument is missing or has the wrong type |
 | `internal` | Anything else |
 
-| Connection failure | On the wire | Example clients report |
+| Connection failure | On the wire | The Go client reports |
 |---|---|---|
-| Socket missing, or nothing listening | `ENOENT` or `ECONNREFUSED` | not running |
-| Peer matches no caller | HTTP 403, body `forbidden` | not authorized |
+| Socket missing, or nothing listening | `ENOENT` or `ECONNREFUSED` | `ErrNotRunning` |
+| Peer matches no caller | HTTP 403, body `forbidden` | `ErrNotAuthorized` |
 
 ## Versioning
 
@@ -195,28 +194,21 @@ for people.
 | Error codes | Added, never repurposed; clients treat an unknown code as `internal` |
 | MCP protocol | Clients pin `2026-07-28`; the conformance tests fail if an SDK upgrade drops it |
 | Config | `peer_requirement` is read for one more release, with a warning |
-| Clients | Example code, not published; each pins the SDK version it was tested with |
+| Go client | Example code, not published; `go.mod` pins the SDK version it was tested with |
 
-## Example clients
+## Go client
 
-Each client in `examples/clients/<language>` is a thin layer over that
-language's MCP SDK, with typed results and errors, meant to be copied.
-`examples/clients/conformance.sh` builds the server, writes fixture databases,
-starts `serve` on a temporary socket and runs a client's tests against it. CI
-runs it for every client on Linux.
+`examples/clients/go` is a thin layer over the Go MCP SDK, with typed results
+and errors, meant to be copied. `cmd/sqlite-mcp/conformance_test.go` runs it
+against the real server on a temporary socket.
 
-| Language | SDK | Socket transport | Concurrency | How a 403 is detected |
-|---|---|---|---|---|
-| Go | `modelcontextprotocol/go-sdk` | `http.Transport` with a Unix `DialContext` | goroutines | a RoundTripper maps 403 to `ErrNotAuthorized` |
-| Python | FastMCP 4 | `httpx2.AsyncHTTPTransport(uds=...)` | asyncio | the transport records the 403 |
-| TypeScript | `@modelcontextprotocol/client` 2 | undici `Agent` on Node 22.19+, `fetch` with `unix` on Bun | promises | `SdkHttpError.status` |
-| Rust | `rmcp` 3.15 | `from_unix_socket_with_config` | tokio; `Client` clones share a session | rmcp's error text, hence `rmcp = "~3.15"` |
+| Piece | How |
+|---|---|
+| Socket transport | `http.Transport` with a Unix `DialContext` |
+| 403 from the server | a RoundTripper maps it to `ErrNotAuthorized` |
+| Integers above 2^53 | kept exact as `json.Number` |
 
-Every client keeps 64-bit integers exact: `json.Number` in Go, `int` in Python,
-`bigint` above 2^53 in TypeScript through `lossless-json`, `i64` and `u64` in
-Rust.
-
-## Unverified on macOS
+## Unverified on a real install
 
 CI on `macos-latest` covers the code requirement check with test clients it
 signs itself. Nothing below has been checked on a real install yet.
